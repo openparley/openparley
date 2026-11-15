@@ -32,7 +32,7 @@ Try it on [openparley.dev](https://openparley.dev): press <kbd>C</kbd> on the pa
 
 ## Use it
 
-**Cloud.** [Start free](https://cloud.openparley.dev/signup), create a project for your site, paste the script tag from the admin page and connect your agent. The [docs](https://openparley.dev/docs#start) walk through it.
+**Cloud.** [Start free](https://cloud.openparley.dev/signup), paste the script tag from the admin page and connect your agent. The [docs](https://openparley.dev/docs#start) walk through it.
 
 **Self-host.** Requires [Bun](https://bun.sh) 1.4 or Docker.
 
@@ -53,7 +53,7 @@ docker run -d -p 127.0.0.1:3001:3001 -v openparley:/data \
 docker logs <container>   # the setup link
 ```
 
-Open the setup link the server prints, create a project (list your production site so customers never see OpenParley) and paste the script tag from the admin page. See [Self-hosting](https://openparley.dev/docs#server) for every setting.
+Open the setup link the server prints, list your production site on the admin page (so customers never see OpenParley) and paste the script tag from the admin page. See [Self-hosting](https://openparley.dev/docs#server) for every setting.
 
 ## Develop
 

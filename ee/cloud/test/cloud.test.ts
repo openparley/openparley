@@ -53,8 +53,9 @@ async function workspace(cloud: Cloud, slug: string, limits: { maxMembers?: numb
   expect(setup.host).toBe(`${slug}.${DOMAIN}`);
   const res = await b.post('/setup', { token: setup.searchParams.get('token')!, name: `${slug} owner`, email: 'owner@example.com', password: 'correct horse battery' });
   expect(res.status).toBe(302);
-  await b.post('/admin/projects', { name: 'Shop', origins: SITE });
+  // The owner starts with a project; it becomes the shop.
   const project = /openparley\.js\?project=([\w-]+)/.exec(await (await b.request('/admin')).text())![1]!;
+  await b.post(`/admin/projects/${project}`, { name: 'Shop', origins: SITE });
   const connect = await (await b.request(`/connect?project=${project}&origin=${encodeURIComponent(SITE)}`)).text();
   const token = /"token":"([^"]+)"/.exec(connect)![1]!;
   const api = (method: string, path: string, body?: unknown, host = slug) =>

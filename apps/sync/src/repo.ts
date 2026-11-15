@@ -566,6 +566,11 @@ export class Repo {
 
   // --- projects ----------------------------------------------------------
 
+  /** The owner starts with a project, so the script tag is the first thing on the page. */
+  createFirstProject(name: string): void {
+    if (this.listProjects().length === 0) this.createProject(name, []);
+  }
+
   /** Production sites are always also allowed sites, so they come first in `origins`. */
   createProject(name: string, origins: string[], id: string = randomId(), production: string[] = []): Project {
     const project = { id, name, origins: [...new Set([...production, ...origins])], production, createdAt: Date.now() };

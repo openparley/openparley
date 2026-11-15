@@ -30,7 +30,9 @@ test('member limit counts pending invites, and is checked again on acceptance', 
   const { b } = await owner();
   await invited(b, 'member', 'one@example.com');
   const pending = await (await b.post('/admin/invites', { role: 'member' })).text();
-  expect(pending).toContain('3 of 3 seats used');
+  // Full: the invite form gives way to how to make room.
+  expect(pending).toContain('All 3 seats are in use, counting pending invites.');
+  expect(pending).not.toContain('action="/admin/invites"');
   const blocked = await b.post('/admin/invites', { role: 'member' });
   expect(blocked.status).toBe(400);
   expect(await blocked.text()).toContain('counting pending invites');
@@ -53,12 +55,17 @@ test('over the member limit (e.g. after a downgrade) nobody starts threads, but 
   expect((await call('PATCH', `/threads/${thread.id}`, { status: 'resolved' })).status).toBe(200);
 });
 
-test('no limits means no seat counter', async () => {
+test('no limits means no counters; a one-person workspace says so instead of offering an invite form', async () => {
   const { owner } = harness();
   const { b } = await owner();
   const html = await (await b.request('/admin')).text();
-  expect(html).not.toContain('seats used');
+  expect(html).not.toContain('seats');
   expect(html).not.toContain('threads used');
+
+  const solo = harness({ env: { MAX_MEMBERS: '1', LIMITS_URL: 'https://host.example/plans' } });
+  const page = await (await (await solo.owner()).b.request('/admin')).text();
+  expect(page).toContain('This workspace is for one person. <a href="https://host.example/plans">Upgrade to invite your team</a>');
+  expect(page).not.toContain('action="/admin/invites"');
 });
 
 test('thread limit counts threads ever created and never blocks replies', async () => {

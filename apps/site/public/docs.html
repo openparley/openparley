@@ -58,7 +58,7 @@
         </p>
         <ol>
           <li><a href="https://cloud.openparley.dev/signup">Create a free workspace</a> (or <a href="#server">host your own</a>).</li>
-          <li>On its admin page, create a project for your site. List your production site under <strong>Production sites</strong>: there only signed-in teammates load OpenParley (see <a href="#production">On production</a>). Everywhere else (local dev, staging, every preview deploy) it shows, with nothing to set up.</li>
+          <li>Your workspace starts with a project for your site. List your production site under <strong>Production sites</strong>: there only signed-in teammates load OpenParley (see <a href="#production">On production</a>). Everywhere else (local dev, staging, every preview deploy) it shows, with nothing to set up.</li>
           <li>Paste the project's script tag into your site's page head. It's the same tag for every environment.</li>
           <li><a href="#agents">Connect your coding agent</a> and <a href="#team">invite your team</a>.</li>
         </ol>
@@ -149,7 +149,7 @@ docker logs &lt;container&gt;                        # the setup link</code></pr
         <p>On first start the server prints a one-time setup link. Open it to create the owner account. Then, on the admin page:</p>
         <ol>
           <li>
-            Create a project. List your production site under <strong>Production sites</strong>, and the other places where teammates sign in
+            You start with a project (add more for other sites or apps). List your production site under <strong>Production sites</strong>, and the other places where teammates sign in
             under <strong>Other sites</strong>, for example <code>https://staging.example.com</code>, or a wildcard such as
             <code>https://*.preview.example.com</code> for all subdomains. An admin can also add a site in one click from the sign-in window
             the first time they sign in there.

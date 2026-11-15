@@ -201,6 +201,7 @@ export class Cloud {
       githubId: account.githubId,
       githubLogin: account.githubLogin,
     });
+    repo.createFirstProject(tenant.name);
     return true;
   }
 

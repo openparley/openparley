@@ -130,6 +130,7 @@ export function webRoutes({ repo, config, setupToken, clientIp, authorize, maile
     if ('error' in account) return c.html(<SetupPage privacyUrl={config.privacyUrl} token={setupToken} error={account.error} values={values} />, 400);
     const confirmed = !!verifiedOwnerEmail && verifiedOwnerEmail.toLowerCase() === account.email.toLowerCase();
     const user = repo.createUser({ ...account, role: 'owner', emailVerified: confirmed });
+    repo.createFirstProject('Website');
     signIn(c, user);
     return c.redirect('/admin');
   });
@@ -1137,9 +1138,10 @@ function AdminPage(props: {
 }) {
   const { user, projects, members, invites, publicUrl, limits, limitsUrl, threadsCreated, agents, notifications, flash, nonce, canConfirmEmail, external, mcpUrl } = props;
   const admin = user.role !== 'member';
+  const seatsFull = limits.members !== null && members.length + invites.length >= limits.members;
   return (
     <Page
-      title="Admin"
+      title="Workspace"
       aside={
         <form method="post" action="/logout" class="row">
           <span class="muted">
@@ -1199,10 +1201,6 @@ function AdminPage(props: {
         </form>
       )}
       <Sites projects={projects} />
-      <Account user={user} external={external} />
-      <Notifications user={user} projects={projects} {...notifications} saved={flash && 'saved' in flash ? flash.saved : null} />
-      {!admin && <p class="muted">Admins manage projects and members on this page.</p>}
-
       {admin && (
         <>
           <h2>
@@ -1270,97 +1268,6 @@ function AdminPage(props: {
             <button type="submit">Create project</button>
           </form>
 
-          <h2>
-            Members
-            {limits.members !== null && (
-              <span class="muted">
-                {' '}
-                · {members.length + invites.length} of {limits.members} seats used
-                {limitsUrl && (
-                  <>
-                    {' '}
-                    · <a href={limitsUrl}>{members.length + invites.length >= limits.members ? 'Add more seats' : 'Plans'}</a>
-                  </>
-                )}
-              </span>
-            )}
-          </h2>
-          <section>
-            <table>
-              {members.map((member) => (
-                <tr>
-                  <td>
-                    {member.name} <span class="muted">@{member.handle}</span>
-                    <br />
-                    <span class="muted">{member.email}</span>
-                  </td>
-                  <td>
-                    {member.role === 'owner' || member.id === user.id ? (
-                      <span class="muted">{member.role}</span>
-                    ) : (
-                      <form method="post" action={`/admin/members/${member.id}`} class="row">
-                        <select name="role" aria-label={`Role for ${member.name}`}>
-                          <option value="member" selected={member.role === 'member'}>
-                            member
-                          </option>
-                          <option value="admin" selected={member.role === 'admin'}>
-                            admin
-                          </option>
-                        </select>
-                        <button type="submit" class="secondary">
-                          Save
-                        </button>
-                      </form>
-                    )}
-                  </td>
-                  <td>
-                    {member.role !== 'owner' && member.id !== user.id && (
-                      <form method="post" action={`/admin/members/${member.id}`} class="row">
-                        <input type="hidden" name="action" value="remove" />
-                        <label class="check">
-                          <input type="checkbox" name="confirm" value="yes" required /> confirm
-                        </label>
-                        <button type="submit" class="danger">
-                          Remove
-                        </button>
-                      </form>
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </table>
-          </section>
-          <form method="post" action="/admin/invites" class="box row">
-            <span>Invite</span>
-            <input name="email" type="email" placeholder="name@company.com (optional)" aria-label="Email of the person you're inviting" style="flex:1;min-width:200px" />
-            <span>as</span>
-            <select name="role" style="width:auto">
-              <option value="member">member</option>
-              <option value="admin">admin</option>
-            </select>
-            <button type="submit">Invite</button>
-          </form>
-          {invites.length > 0 && (
-            <section>
-              <strong>Pending invites</strong>
-              <table>
-                {invites.map((invite) => (
-                  <tr>
-                    <td>
-                      {invite.email ? `${invite.email} (${invite.role})` : `${invite.role} invite`}, expires {new Date(invite.expiresAt).toISOString().slice(0, 10)}
-                    </td>
-                    <td>
-                      <form method="post" action={`/admin/invites/${invite.id}/revoke`}>
-                        <button type="submit" class="secondary">
-                          Revoke
-                        </button>
-                      </form>
-                    </td>
-                  </tr>
-                ))}
-              </table>
-            </section>
-          )}
         </>
       )}
 
@@ -1423,6 +1330,96 @@ function AdminPage(props: {
         <input id="agent-name" name="name" required maxlength={40} value="Claude Code" />
         <button type="submit">Create a token</button>
       </form>
+      {admin && (
+        <>
+          <h2>Members</h2>
+          <section>
+            <table>
+              {members.map((member) => (
+                <tr>
+                  <td>
+                    {member.name} <span class="muted">@{member.handle}</span>
+                    <br />
+                    <span class="muted">{member.email}</span>
+                  </td>
+                  <td>
+                    {member.role === 'owner' || member.id === user.id ? (
+                      <span class="muted">{member.role}</span>
+                    ) : (
+                      <form method="post" action={`/admin/members/${member.id}`} class="row">
+                        <select name="role" aria-label={`Role for ${member.name}`}>
+                          <option value="member" selected={member.role === 'member'}>
+                            member
+                          </option>
+                          <option value="admin" selected={member.role === 'admin'}>
+                            admin
+                          </option>
+                        </select>
+                        <button type="submit" class="secondary">
+                          Save
+                        </button>
+                      </form>
+                    )}
+                  </td>
+                  <td>
+                    {member.role !== 'owner' && member.id !== user.id && (
+                      <form method="post" action={`/admin/members/${member.id}`} class="row">
+                        <input type="hidden" name="action" value="remove" />
+                        <label class="check">
+                          <input type="checkbox" name="confirm" value="yes" required /> confirm
+                        </label>
+                        <button type="submit" class="danger">
+                          Remove
+                        </button>
+                      </form>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </table>
+          </section>
+          {seatsFull ? (
+            <p class="notice">
+              {limits.members === 1 ? 'This workspace is for one person.' : `All ${limits.members} seats are in use, counting pending invites.`}{' '}
+              {limitsUrl ? <a href={limitsUrl}>{limits.members === 1 ? 'Upgrade to invite your team' : 'Add more seats'}</a> : 'Remove someone or revoke an invite to invite someone new.'}
+            </p>
+          ) : (
+            <form method="post" action="/admin/invites" class="box row">
+              <span>Invite</span>
+              <input name="email" type="email" placeholder="name@company.com (optional)" aria-label="Email of the person you're inviting" style="flex:1;min-width:200px" />
+              <span>as</span>
+              <select name="role" style="width:auto">
+                <option value="member">member</option>
+                <option value="admin">admin</option>
+              </select>
+              <button type="submit">Invite</button>
+            </form>
+          )}
+          {invites.length > 0 && (
+            <section>
+              <strong>Pending invites</strong>
+              <table>
+                {invites.map((invite) => (
+                  <tr>
+                    <td>
+                      {invite.email ? `${invite.email} (${invite.role})` : `${invite.role} invite`}, expires {new Date(invite.expiresAt).toISOString().slice(0, 10)}
+                    </td>
+                    <td>
+                      <form method="post" action={`/admin/invites/${invite.id}/revoke`}>
+                        <button type="submit" class="secondary">
+                          Revoke
+                        </button>
+                      </form>
+                    </td>
+                  </tr>
+                ))}
+              </table>
+            </section>
+          )}
+        </>
+      )}
+      <Account user={user} external={external} />
+      <Notifications user={user} projects={projects} {...notifications} saved={flash && 'saved' in flash ? flash.saved : null} />
       <script nonce={nonce} dangerouslySetInnerHTML={{ __html: COPY_SCRIPT }} />
     </Page>
   );

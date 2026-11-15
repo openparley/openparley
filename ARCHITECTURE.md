@@ -133,7 +133,7 @@ Delivery is channel-agnostic: a digest goes to every `Channel` the user has swit
 
 **Admin.** Server-rendered pages:
 
-- `/setup` takes a one-time token printed at first boot.
+- `/setup` takes a one-time token printed at first boot. The owner starts with one project (`createFirstProject`), so the first screen already has a script tag.
 - `/admin` manages projects, origins, members and invites (admins), and each user's own agents. A project has two lists of origins: production sites (OpenParley only for signed-in teammates; written into the project's loader) and other sites. Both are allowed to sign in (`projects.origins` holds all of them, `projects.production` the production ones). It lists every non-wildcard site as `<origin>/#openparley`, which switches the overlay on for that browser, also on production; accepting an invite lands on it with a welcome.
 - Invites can carry an email address. With `RESEND_API_KEY`/`MAIL_FROM` (or Cloud's mailer, passed to every workspace) the invite is emailed, replies going to the inviter; otherwise, or if sending fails, the admin gets the link to send. `MAIL_LOG=1` (used by `bun run dev`) writes emails to the log instead.
 - Every user sets their **Notifications** there (see below).

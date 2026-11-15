@@ -614,8 +614,8 @@ describe('free plan', () => {
     const owner = await b.post(`https://acme.${DOMAIN}/setup`, { token: tenant.setupToken, name: 'Olivia', email: 'olivia@acme.test', password: 'correct horse battery' });
     const cookie = owner.headers.get('set-cookie')!.split(';')[0]!;
     const admin = await (await cloud.fetch(new Request(`https://acme.${DOMAIN}/admin`, { headers: { cookie } }))).text();
-    expect(admin).toContain('1 of 1 seats used');
-    expect(admin).toContain('Add more seats');
+    expect(admin).toContain('This workspace is for one person.');
+    expect(admin).toContain('Upgrade to invite your team');
     expect(admin).toContain(`href="${CONTROL}/workspaces/acme"`);
   });
 });

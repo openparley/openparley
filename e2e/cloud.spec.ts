@@ -24,10 +24,9 @@ test('a provisioned cloud workspace works end to end, and can be paused', async 
   await admin.getByLabel('Password').fill('correct horse battery');
   await admin.getByRole('button', { name: 'Create owner account' }).click();
   await expect(admin).toHaveURL(`${workspace}/admin`);
-  await expect(admin.getByText('1 of 5 seats used')).toBeVisible();
-  await admin.getByLabel('Name', { exact: true }).fill('Website');
-  await admin.getByLabel('Other sites').fill(SITE_URL);
-  await admin.getByRole('button', { name: 'Create project' }).click();
+  // The owner starts with a project; listing the site is all it takes.
+  await admin.getByLabel('Other sites').first().fill(SITE_URL);
+  await admin.getByRole('button', { name: 'Save' }).first().click();
   const project = /openparley\.js\?project=([\w-]+)/.exec((await admin.locator('pre').first().textContent())!)![1]!;
 
   // On their website, the overlay talks to the cloud workspace.
@@ -97,9 +96,9 @@ test('self-serve sign-up: checkout, setup link, owner account; a revoked subscri
   await request.post(`${FAKE_POLAR_URL}/test/subscriptions/${subscription.id}`, { data: { status: 'canceled' } });
   await expect(async () => {
     await page.goto(`${workspace}/admin`);
-    await expect(page.getByText('1 of 1 seats used')).toBeVisible({ timeout: 1000 });
+    await expect(page.getByText('This workspace is for one person.')).toBeVisible({ timeout: 1000 });
   }).toPass({ timeout: 15_000 });
-  await page.getByRole('link', { name: 'Add more seats' }).click();
+  await page.getByRole('link', { name: 'Upgrade to invite your team' }).click();
   await expect(page.getByRole('heading', { name: 'Globex Corp is on the free plan' })).toBeVisible();
   await expect(page.getByText('Team subscription has ended')).toBeVisible();
   await page.getByRole('button', { name: /^Email an upgrade link to o•••@globex\.test$/ }).click();
@@ -141,12 +140,10 @@ test('free plan: one person; inviting someone means upgrading to Team, with a tr
   await page.getByLabel('Email').fill(email);
   await page.getByLabel('Password').fill('correct horse battery');
   await page.getByRole('button', { name: 'Create owner account' }).click();
-  await expect(page.getByText('1 of 1 seats used')).toBeVisible();
-
-  // Free is for one person: an invite is refused and points to the upgrade.
-  await page.getByRole('button', { name: 'Invite', exact: true }).click();
-  await expect(page.getByRole('alert')).toContainText('allows up to 1 member');
-  await page.getByRole('link', { name: 'Add more seats' }).click();
+  // Free is for one person: instead of an invite form, the way to upgrade.
+  await expect(page.getByText('This workspace is for one person.')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Invite', exact: true })).toHaveCount(0);
+  await page.getByRole('link', { name: 'Upgrade to invite your team' }).click();
   await expect(page.getByRole('heading', { name: 'Initech is on the free plan' })).toBeVisible();
   await expect(page.getByText('free for 31 days, then $19/month')).toBeVisible();
   await page.getByRole('button', { name: /^Email an upgrade link/ }).click();
