@@ -6,7 +6,7 @@ COPY package.json bun.lock tsconfig.json tsconfig.base.json ./
 COPY packages packages
 COPY apps apps
 # Checkouts can carry owner-only modes; the app runs as an unprivileged user.
-RUN chmod -R a+rX /app && bun install --frozen-lockfile && bun run build
+RUN chmod -R a+rX /app && bun install --frozen-lockfile && bun run build:site
 
 FROM nginxinc/nginx-unprivileged:1.29-alpine
 COPY apps/site/nginx.conf /etc/nginx/conf.d/default.conf
