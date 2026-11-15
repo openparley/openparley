@@ -510,7 +510,7 @@ export function webRoutes({ repo, config, setupToken, clientIp, authorize, maile
     if (!name.success) return renderAdmin(c, { error: name.error.issues[0]!.message }, 400);
     const { token } = repo.createAgentToken(c.get('user')!.id, name.data);
     // Rendered directly (not redirected) so the token never lands in a URL or browser history.
-    return renderAdmin(c, { agent: { name: name.data, token } });
+    return renderAdmin(c, { agent: { name: name.data, token: `${config.mcpTokenPrefix ?? ''}${token}` } });
   });
 
   web.post('/admin/agents/:id/revoke', (c) => {
@@ -1177,8 +1177,8 @@ function AdminPage(props: {
       {flash && 'agent' in flash && (
         <div class="ok">
           <strong>{flash.agent.name} can now read and answer threads.</strong> Copy the token now: it won't be shown again. In Claude Code, run:
-          <pre>{`claude mcp add --transport http openparley ${publicUrl}/mcp --header "Authorization: Bearer ${flash.agent.token}"`}</pre>
-          Other MCP clients: server URL <code>{`${publicUrl}/mcp`}</code> (Streamable HTTP), header <code>Authorization: Bearer {flash.agent.token}</code>.
+          <pre>{`claude mcp add --transport http openparley ${mcpUrl} --header "Authorization: Bearer ${flash.agent.token}"`}</pre>
+          Other MCP clients: server URL <code>{mcpUrl}</code> (Streamable HTTP), header <code>Authorization: Bearer {flash.agent.token}</code>.
         </div>
       )}
       {flash && 'welcome' in flash && (

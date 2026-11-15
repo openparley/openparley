@@ -31,6 +31,8 @@ export interface Config {
   trustedSignIn?: { key: string; startUrl: string | null; label: string; accountUrl?: string | null } | null;
   /** Where agents connect. Default `<PUBLIC_URL>/mcp`; a host in front of many servers (OpenParley Cloud) gives its shared URL. */
   mcpUrl?: string | null;
+  /** Put in front of agent tokens shown on the admin page, so the host's `mcpUrl` knows which server they're for. */
+  mcpTokenPrefix?: string;
   /** "Sign in with GitHub" through this server's own GitHub OAuth app (`GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`). */
   github?: GithubApp | null;
 }

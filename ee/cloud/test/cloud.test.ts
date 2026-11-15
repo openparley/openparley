@@ -100,6 +100,26 @@ describe('routing', () => {
   });
 });
 
+describe('agents', () => {
+  test('a pasted agent token is shown with the one MCP URL, prefixed with the workspace, and works there', async () => {
+    const { cloud } = makeCloud();
+    const { b } = await workspace(cloud, 'acme');
+    const html = await (await b.post('/admin/agents', { name: 'Pi' })).text();
+    const id = cloud.control.find('acme')!.id;
+    const token = new RegExp(`claude mcp add --transport http openparley https://mcp\\.${DOMAIN.replace('.', '\\.')}/mcp --header &quot;Authorization: Bearer (${id}\\.opa_[\\w-]+)&quot;`).exec(html)?.[1];
+    expect(token).toBeDefined();
+    const res = await cloud.fetch(
+      new Request(`https://mcp.${DOMAIN}/mcp`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+      }),
+    );
+    expect(res.status).toBe(200);
+    expect(JSON.stringify(await res.json())).toContain('list_threads');
+  });
+});
+
 describe('isolation', () => {
   test('each workspace has its own database file, users, projects and threads', async () => {
     const { cloud, config } = makeCloud();

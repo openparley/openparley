@@ -261,6 +261,7 @@ export class Cloud {
         mail: this.config.mail,
         notifyQuietMs: this.config.notifyQuietMs,
         mcpUrl: `${this.mcpUrl()}/mcp`,
+        mcpTokenPrefix: `${tenant.id}.`,
         // GitHub can't call back to every workspace, so its sign-in runs on the control plane, which hands off.
         trustedSignIn: {
           key: this.handoffKey(tenant),
