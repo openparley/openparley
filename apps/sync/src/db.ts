@@ -169,6 +169,9 @@ const MIGRATIONS = [
     expires_at INTEGER NOT NULL
   );
   `,
+  `
+  ALTER TABLE projects ADD COLUMN production TEXT NOT NULL DEFAULT '[]';
+  `,
 ];
 
 export function openDatabase(path: string): Database {

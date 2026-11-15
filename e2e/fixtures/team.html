@@ -4,11 +4,10 @@
     <title>Team review fixture</title>
     <script>
       const script = document.createElement('script');
-      
       const params = new URLSearchParams(location.search);
-      script.src = `${params.get('server') ?? 'http://localhost:4174'}/openparley.js`;
-      script.dataset.project = params.get('project');
-      script.dataset.launcher = params.get('launcher') ?? 'always';
+      // The tag admins copy; the server adds the project and its production sites to the loader.
+      script.src = `${params.get('server') ?? 'http://localhost:4174'}/openparley.js?project=${encodeURIComponent(params.get('project'))}`;
+      if (params.get('launcher')) script.dataset.launcher = params.get('launcher');
       for (const key of ['environment', 'revision']) if (params.get(key)) script.dataset[key] = params.get(key);
       document.head.append(script);
     </script>

@@ -59,8 +59,8 @@
         </p>
         <ol>
           <li><a href="https://cloud.openparley.dev/signup">Create a free workspace</a> (or <a href="#server">host your own</a>).</li>
-          <li>On its admin page, create a project for your site and list the origins where it runs: production, staging, <code>http://localhost:5173</code>.</li>
-          <li>Paste the project's script tag into your site. By default it has <code>data-launcher="members"</code>: only signed-in teammates load OpenParley (see <a href="#production">On production</a>). For a site only your team opens, the admin page can generate one for every visitor instead.</li>
+          <li>On its admin page, create a project for your site. List your production site under <strong>Production sites</strong>: there only signed-in teammates load OpenParley (see <a href="#production">On production</a>). Everywhere else (local dev, staging, every preview deploy) it shows, with nothing to set up.</li>
+          <li>Paste the project's script tag into your site's page head. It's the same tag for every environment.</li>
           <li><a href="#agents">Connect your coding agent</a> and <a href="#team">invite your team</a>.</li>
         </ol>
         <p>Then press <kbd>C</kbd> on your site, click an element and write. That's a thread.</p>
@@ -121,8 +121,8 @@
         <p>
           On the admin page, enter a teammate's email under <strong>Members</strong> and press <strong>Invite</strong>. They get an email with a link
           (it works once, for 7 days); without an address, or on a server that doesn't send email, you get the link to send yourself. After they
-          create their account, the admin page shows a link to each of your sites that switches OpenParley on in their browser, so it works even
-          with <code>data-launcher="members"</code>.
+          create their account, the admin page shows a link to each of your sites that switches OpenParley on in their browser, also on
+          production sites.
         </p>
         <p>Members can comment, reply and resolve. Admins also manage projects, sites and members.</p>
         <p>
@@ -150,16 +150,17 @@ docker logs &lt;container&gt;                        # the setup link</code></pr
         <p>On first start the server prints a one-time setup link. Open it to create the owner account. Then, on the admin page:</p>
         <ol>
           <li>
-            Create a project and list the site origins where it runs, for example <code>https://staging.example.com</code>, or a wildcard
-            such as <code>https://*.preview.example.com</code> for all subdomains. An admin can also add a site in one click from the sign-in
-            window the first time they sign in there.
+            Create a project. List your production site under <strong>Production sites</strong>, and the other places where teammates sign in
+            under <strong>Other sites</strong>, for example <code>https://staging.example.com</code>, or a wildcard such as
+            <code>https://*.preview.example.com</code> for all subdomains. An admin can also add a site in one click from the sign-in window
+            the first time they sign in there.
           </li>
-          <li>Copy the project's script tag into those sites.</li>
+          <li>Copy the project's script tag into your site's page head, the same tag for every environment.</li>
           <li>Invite your team (PMs, designers, QA): by email, or copy the invite link. After accepting, they get a link to each site that switches OpenParley on for them.</li>
         </ol>
         <p>
-          Visitors see a <strong>Sign in</strong> button in the overlay. It opens a small window on your server; after signing in, the server
-          sends a session token back to the page, but only if the page's origin is on the project's list. This list is what stops another
+          Outside production, visitors see a <strong>Sign in</strong> button in the overlay. It opens a small window on your server; after
+          signing in, the server sends a session token back to the page, but only if the page's origin is on one of the project's lists. This list is what stops another
           site from copying your script tag and signing in your teammates: keep it to sites you run, and avoid wildcards on shared hosts
           like <code>*.vercel.app</code>, which include other people's sites.
         </p>
@@ -178,27 +179,34 @@ docker logs &lt;container&gt;                        # the setup link</code></pr
         </table>
 
         <h2 id="production">Only for your team, on production</h2>
-        <p>The script tag on your admin page has <code>data-launcher="members"</code> unless you chose <strong>Every visitor</strong> there:</p>
-        <pre><code>&lt;script src="https://parley.example.com/openparley.js" data-project="KEY" data-launcher="members" defer&gt;&lt;/script&gt;</code></pre>
+        <p>
+          The script tag on your admin page is the same for every environment. OpenParley shows on every site except the ones you list under
+          <strong>Production sites</strong>, so local dev, staging and a fresh preview deploy need no setup. List production before the tag
+          reaches it:
+        </p>
+        <pre><code>&lt;script src="https://parley.example.com/openparley.js?project=KEY" defer&gt;&lt;/script&gt;</code></pre>
+        <p>On a production site:</p>
         <ul>
           <li>Visitors download a loader of under 1 KB, which checks a flag in their browser and stops. No overlay, no network requests.</li>
           <li>A teammate switches it on once by visiting any page with <code>#openparley</code> at the end of the URL, or by opening a thread link a colleague shared, and signing in.</li>
           <li>From then on, OpenParley loads in that browser on every visit. If the session expires, they see a Sign in button.</li>
           <li><strong>Sign out</strong> in the toolbar switches it off again, as does visiting with <code>#openparley=off</code>.</li>
         </ul>
+        <p>The server writes your production list into the loader, so a change on the admin page reaches your sites within 5 minutes, without a deploy.</p>
         <p>This controls who loads OpenParley, not who can read threads: that always requires signing in to your server. If your site can already tell employees apart, rendering the script tag only for them works too and costs customers nothing at all.</p>
         <p>If your site sends a Content-Security-Policy, allow your OpenParley server in <code>script-src</code> and <code>connect-src</code>, and in <code>font-src</code> if you want the overlay in its own font (otherwise it uses the system font).</p>
 
         <h2 id="options">Script options</h2>
         <table>
           <tr><th>Attribute</th><th>Meaning</th></tr>
-          <tr><td><code>data-project</code></td><td>Project key from your server. Turns on team mode.</td></tr>
+          <tr><td><code>data-project</code></td><td>Project key, for a loader without <code>?project=</code> (e.g. one you host yourself). Turns on team mode.</td></tr>
           <tr><td><code>data-server</code></td><td>Server URL. Defaults to wherever the script was loaded from.</td></tr>
           <tr>
             <td><code>data-launcher</code></td>
             <td>
-              <code>always</code> (default) loads it for every visitor. <code>members</code> (team mode) loads it only in browsers where
-              someone signed in to your server; see <a href="#production">On production</a>. <code>auto</code> (links only) loads it once
+              Overrides where OpenParley shows; the tag from your admin page doesn't need it. <code>always</code> loads it for every visitor
+              (the default outside production sites). <code>members</code> (team mode) loads it only in browsers where someone signed in to your
+              server, as on production sites; see <a href="#production">On production</a>. <code>auto</code> (links only) loads it once
               someone opens a thread link or visits with <code>#openparley</code>, and keeps it on in that browser. <code>#openparley=off</code>
               switches <code>members</code> and <code>auto</code> off again.
             </td>
@@ -276,8 +284,8 @@ overlay.destroy();</code></pre>
         </p>
         <p>
           Anyone can craft a link that shows a thread on your site, as with any link-based tool. Comments are always shown as plain text, never as
-          HTML or clickable links. On public production sites, use <code>data-launcher="members"</code> with a workspace, or
-          <code>data-launcher="auto"</code>.
+          HTML or clickable links. With a workspace, list your public sites under <strong>Production sites</strong>; without one, use
+          <code>data-launcher="auto"</code> there.
         </p>
 
         <h2 id="links">Without a server</h2>

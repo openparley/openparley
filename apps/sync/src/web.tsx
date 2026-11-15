@@ -527,10 +527,10 @@ export function webRoutes({ repo, config, setupToken, clientIp, authorize, maile
     }
     const form = await c.req.parseBody();
     const name = String(form.name ?? '').trim().slice(0, 80);
-    const origins = parseOrigins(String(form.origins ?? ''));
+    const sites = parseSites(form);
     if (!name) return renderAdmin(c, { error: 'Give the project a name.' }, 400);
-    if ('error' in origins) return renderAdmin(c, { error: origins.error }, 400);
-    repo.createProject(name, origins.origins);
+    if ('error' in sites) return renderAdmin(c, { error: sites.error }, 400);
+    repo.createProject(name, sites.origins, undefined, sites.production);
     return c.redirect('/admin');
   });
 
@@ -546,9 +546,9 @@ export function webRoutes({ repo, config, setupToken, clientIp, authorize, maile
       return c.redirect('/admin');
     }
     const name = String(form.name ?? '').trim().slice(0, 80) || project.name;
-    const origins = parseOrigins(String(form.origins ?? ''));
-    if ('error' in origins) return renderAdmin(c, { error: origins.error }, 400);
-    repo.updateProject(project.id, name, origins.origins);
+    const sites = parseSites(form);
+    if ('error' in sites) return renderAdmin(c, { error: sites.error }, 400);
+    repo.updateProject(project.id, name, sites.origins, sites.production);
     return c.redirect('/admin');
   });
 
@@ -702,16 +702,10 @@ fieldset{border:0;padding:0;margin:12px 0 0}legend{font-weight:600;padding:0;mar
 summary{cursor:pointer;margin:12px 0 0;color:#1f5a4c}details pre{margin:8px 0 0;word-break:normal;overflow-wrap:anywhere}
 header{display:flex;justify-content:space-between;align-items:center;margin-bottom:24px}table{width:100%;border-collapse:collapse}td{padding:8px 4px;border-top:1px solid #e7dec9;vertical-align:middle}
 a.button{display:inline-block;font-weight:700;padding:8px 16px;border-radius:999px;border:1px solid #2c7f6b;background:#2c7f6b;color:#fff;text-decoration:none}a.button.github{background:#14181f;border-color:#14181f}a.button.secondary{background:#fff;color:#14181f;border-color:#cfc3a8}
-.notice{background:#f3ecdc;border:1px solid #e7dec9;padding:10px 12px;border-radius:12px;margin:0 0 12px}.ok+.notice{margin-top:8px}button.link{background:none;border:0;padding:0;margin:0;color:#1f5a4c;font-weight:400;text-decoration:underline}
+.hint{margin:0 0 6px;font-size:14px}.notice{background:#f3ecdc;border:1px solid #e7dec9;padding:10px 12px;border-radius:12px;margin:0 0 12px}.ok+.notice{margin-top:8px}button.link{background:none;border:0;padding:0;margin:0;color:#1f5a4c;font-weight:400;text-decoration:underline}
 `;
 
-const COPY_SCRIPT = `document.addEventListener('change', (event) => {
-  const id = event.target.dataset?.launcherFor;
-  if (!id) return;
-  for (const pre of [document.getElementById('snippet-' + id), document.getElementById('prompt-' + id)]) pre.textContent = pre.dataset[event.target.value];
-  document.querySelector('[data-launcher-note="' + id + '"]').hidden = event.target.value !== 'members';
-});
-document.addEventListener('click', (event) => {
+const COPY_SCRIPT = `document.addEventListener('click', (event) => {
   const button = event.target.closest('button[data-copy]');
   const source = button && document.getElementById(button.dataset.copy);
   if (!source) return;
@@ -921,6 +915,35 @@ function Account({ user, external }: { user: User; external: External }) {
           </tr>
         </table>
       </section>
+    </>
+  );
+}
+
+/** The project form's two lists. A site in both is a production site. */
+function parseSites(form: Record<string, unknown>): { origins: string[]; production: string[] } | { error: string } {
+  const production = parseOrigins(String(form.production ?? ''));
+  if ('error' in production) return production;
+  const others = parseOrigins(String(form.origins ?? ''));
+  if ('error' in others) return others;
+  return { production: production.origins, origins: others.origins.filter((origin) => !production.origins.includes(origin)) };
+}
+
+function SiteFields({ id, project }: { id: string; project?: Project }) {
+  return (
+    <>
+      <label for={`production-${id}`}>Production sites</label>
+      <p class="muted hint">Where your customers are. Only signed-in teammates see OpenParley there.</p>
+      <textarea id={`production-${id}`} name="production" placeholder="https://www.example.com">
+        {project?.production.join('\n')}
+      </textarea>
+      <label for={`origins-${id}`}>Other sites</label>
+      <p class="muted hint">
+        Local dev, staging, previews: OpenParley shows on every site that isn't production. Teammates can sign in on the sites listed here or
+        in production, one per line; a wildcard such as <code>https://*.preview.example.com</code> covers all subdomains.
+      </p>
+      <textarea id={`origins-${id}`} name="origins" placeholder={'http://localhost:5173\nhttps://*.preview.example.com'}>
+        {project?.origins.filter((origin) => !project.production.includes(origin)).join('\n')}
+      </textarea>
     </>
   );
 }
@@ -1198,50 +1221,27 @@ function AdminPage(props: {
             )}
           </h2>
           <p class="muted">
-            A project is one site or app. List every origin (scheme + host + port) where the snippet runs, or a wildcard such as{' '}
-            <code>https://*.preview.example.com</code> for all its subdomains. Admins can also add a site from the sign-in window the first time
-            they use it there. A wildcard on a shared host (<code>*.vercel.app</code>) admits other people's sites too.
+            A project is one site or app, with the same script tag in every environment. Sites are origins (scheme + host + port). Admins can
+            also add a site from the sign-in window the first time they use it there. A wildcard on a shared host (<code>*.vercel.app</code>)
+            admits other people's sites too.
           </p>
           {projects.map((project) => (
             <section>
               <form method="post" action={`/admin/projects/${project.id}`}>
                 <label for={`name-${project.id}`}>Name</label>
                 <input id={`name-${project.id}`} name="name" value={project.name} maxlength={80} />
-                <label for={`origins-${project.id}`}>Allowed sites (one per line)</label>
-                <textarea id={`origins-${project.id}`} name="origins">
-                  {project.origins.join('\n')}
-                </textarea>
+                <SiteFields id={project.id} project={project} />
                 <button type="submit">Save</button>
               </form>
-              <fieldset>
-                <legend>Who loads OpenParley</legend>
-                <label class="check">
-                  <input type="radio" name={`launcher-${project.id}`} value="members" data-launcher-for={project.id} autocomplete="off" checked /> Only signed-in
-                  teammates <span class="muted">Recommended: everyone else downloads a 1 KB loader and nothing more.</span>
-                </label>
-                <label class="check">
-                  <input type="radio" name={`launcher-${project.id}`} value="always" data-launcher-for={project.id} autocomplete="off" /> Every visitor{' '}
-                  <span class="muted">For sites only your team opens, like local dev or a private staging.</span>
-                </label>
-              </fieldset>
-              <p class="muted" style="margin:8px 0 0" data-launcher-note={project.id}>
-                With signed-in teammates only, switch it on once in each browser: open the site with <code>#openparley</code> at the end of the URL
-                (your sites are linked at the top of this page) and sign in.
-              </p>
-              <label>Snippet</label>
-              <pre
-                id={`snippet-${project.id}`}
-                data-members={scriptTag(publicUrl, project.id, 'members')}
-                data-always={scriptTag(publicUrl, project.id, 'always')}
-              >
-                {scriptTag(publicUrl, project.id, 'members')}
-              </pre>
+              <label>Script tag</label>
+              <p class="muted hint">The same tag for every environment: in the head of every page.</p>
+              <pre id={`snippet-${project.id}`}>{scriptTag(publicUrl, project.id)}</pre>
               <button type="button" class="secondary" data-copy={`snippet-${project.id}`}>
-                Copy snippet
+                Copy script tag
               </button>
               <label>Set up with your coding agent</label>
               <p class="muted" style="margin:0">
-                Paste this prompt into Claude Code, Cursor or Codex in your app's repository. It adds the snippet, connects the agent to this
+                Paste this prompt into Claude Code, Cursor or Codex in your app's repository. It adds the script tag, connects the agent to this
                 workspace and tells future agents how to work through threads.
               </p>
               <button type="button" data-copy={`prompt-${project.id}`}>
@@ -1249,13 +1249,7 @@ function AdminPage(props: {
               </button>
               <details>
                 <summary>Show the prompt</summary>
-                <pre
-                  id={`prompt-${project.id}`}
-                  data-members={setupPrompt({ server: publicUrl, project: project.id, launcher: 'members', mcp: mcpUrl })}
-                  data-always={setupPrompt({ server: publicUrl, project: project.id, launcher: 'always', mcp: mcpUrl })}
-                >
-                  {setupPrompt({ server: publicUrl, project: project.id, launcher: 'members', mcp: mcpUrl })}
-                </pre>
+                <pre id={`prompt-${project.id}`}>{setupPrompt({ server: publicUrl, project: project.id, mcp: mcpUrl })}</pre>
               </details>
               <form method="post" action={`/admin/projects/${project.id}`} class="row">
                 <input type="hidden" name="action" value="delete" />
@@ -1272,8 +1266,7 @@ function AdminPage(props: {
             <strong>New project</strong>
             <label for="new-name">Name</label>
             <input id="new-name" name="name" required maxlength={80} placeholder="Marketing site" />
-            <label for="new-origins">Allowed sites (one per line)</label>
-            <textarea id="new-origins" name="origins" placeholder={'https://www.example.com\nhttps://staging.example.com'} />
+            <SiteFields id="new" />
             <button type="submit">Create project</button>
           </form>
 

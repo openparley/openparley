@@ -113,6 +113,24 @@ describe('connect popup', () => {
     expect(repo.findProject(project.id)!.origins).toEqual([SITE]);
   });
 
+  test('production sites are a separate list, always allowed to sign in, and the one-click add never makes one', async () => {
+    const { owner, repo } = harness();
+    const { b, project } = await owner();
+    const preview = 'https://*.preview.shop.test';
+    await b.post(`/admin/projects/${project.id}`, { name: 'Shop', production: SITE, origins: `${SITE}\nhttp://localhost:5173\n${preview}` });
+    expect(repo.findProject(project.id)).toMatchObject({ production: [SITE], origins: [SITE, 'http://localhost:5173', preview] });
+    const html = await (await b.request('/admin')).text();
+    expect(html).toContain(`<textarea id="production-${project.id}" name="production" placeholder="https://www.example.com">${SITE}</textarea>`);
+    expect(html).toContain(`>http://localhost:5173\n${preview}</textarea>`);
+
+    await b.post('/connect/allow', { project: project.id, origin: 'https://staging.shop.test' });
+    expect(repo.findProject(project.id)).toMatchObject({ production: [SITE], origins: [SITE, 'http://localhost:5173', preview, 'https://staging.shop.test'] });
+
+    await b.post('/admin/projects', { name: 'Blog', production: 'https://blog.test' });
+    expect(repo.listProjects().at(-1)).toMatchObject({ production: ['https://blog.test'], origins: ['https://blog.test'] });
+    expect((await b.post('/admin/projects', { name: 'Bad', production: 'https://blog.test/path' })).status).toBe(400);
+  });
+
   test('a wildcard site signs in its subdomains', async () => {
     const { owner, repo } = harness();
     const { b, project } = await owner();
@@ -159,14 +177,14 @@ describe('admin', () => {
     const { b, project } = await owner();
     const res = await b.request('/admin');
     const html = await res.text();
-    const tag = `&lt;script src=&quot;${PUBLIC_URL}/openparley.js&quot; data-project=&quot;${project.id}&quot; data-launcher=&quot;members&quot; defer&gt;`;
+    const tag = `&lt;script src=&quot;${PUBLIC_URL}/openparley.js?project=${project.id}&quot; defer&gt;&lt;/script&gt;`;
     expect(html).toContain(`id="prompt-${project.id}"`);
+    expect(html).toContain(`id="snippet-${project.id}">${tag}</pre>`);
     expect(html).toContain(tag);
     expect(html).toContain(`claude mcp add --scope project --transport http openparley ${PUBLIC_URL}/mcp`);
+    expect(html).toContain('Production sites');
     expect(html).not.toContain('YOUR_PROJECT_KEY');
-    // The toggle swaps in the every-visitor variant of both the snippet and the prompt.
-    expect(html).toContain(`data-always="&lt;script src=&quot;${PUBLIC_URL}/openparley.js&quot; data-project=&quot;${project.id}&quot; defer&gt;&lt;/script&gt;"`);
-    expect(html).toContain('Open the app and sign in from the OpenParley button');
+    expect(html).not.toContain('data-launcher=&quot;');
     // The copy button's script must carry this response's CSP nonce, or the browser blocks it.
     const nonce = res.headers.get('content-security-policy')!.match(/'nonce-([^']+)'/)![1];
     expect(html).toContain(`<script nonce="${nonce}">document.addEventListener(`);

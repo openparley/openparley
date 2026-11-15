@@ -22,7 +22,7 @@ describe('docs for coding agents', () => {
 
   test('setup.md is the setup prompt with placeholders and tells the agent to ask for them', () => {
     const setup = generatedFiles(docsHtml)['setup.md']!;
-    expect(setup).toContain('data-project="YOUR_PROJECT_KEY" data-launcher="members"');
+    expect(setup).toContain('openparley.js?project=YOUR_PROJECT_KEY" defer');
     expect(setup).toContain('ask the user for it');
   });
 

@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, test } from 'bun:test';
-import { gateOpen, hashRequestsOverlay, memberKey, readFlag, setFlag } from '../src/gate';
+import { gateOpen, hashRequestsOverlay, memberKey, onProduction, readFlag, setFlag } from '../src/gate';
 
 const SERVER = 'https://parley.example.com';
 
@@ -61,5 +61,28 @@ describe('members', () => {
 
   test('never loads without a server', () => {
     expect(gateOpen({ launcher: 'members' }, '#openparley')).toBe(false);
+  });
+});
+
+describe('production sites', () => {
+  const entries = ['https://shop.example.com', 'https://*.prod.example.com'];
+
+  test('match exactly or as a subdomain of a wildcard, with the same scheme and port', () => {
+    expect(onProduction(entries, 'https://shop.example.com')).toBe(true);
+    expect(onProduction(entries, 'https://eu.prod.example.com')).toBe(true);
+    expect(onProduction(entries, 'https://a.b.prod.example.com')).toBe(true);
+  });
+
+  test('everything else is not production: local dev, previews, look-alikes', () => {
+    expect(onProduction(entries, 'http://localhost:5173')).toBe(false);
+    expect(onProduction(entries, 'https://feature-x.preview.example.com')).toBe(false);
+    expect(onProduction(entries, 'http://shop.example.com')).toBe(false);
+    expect(onProduction(entries, 'https://shop.example.com:8443')).toBe(false);
+    expect(onProduction(entries, 'https://prod.example.com')).toBe(false);
+    expect(onProduction(entries, 'https://evilprod.example.com')).toBe(false);
+    expect(onProduction(entries, 'http://eu.prod.example.com')).toBe(false);
+    expect(onProduction(['https://*.prod.example.com:8443'], 'https://eu.prod.example.com:8443')).toBe(true);
+    expect(onProduction(['https://*.prod.example.com:8443'], 'https://eu.prod.example.com')).toBe(false);
+    expect(onProduction([], 'https://shop.example.com')).toBe(false);
   });
 });

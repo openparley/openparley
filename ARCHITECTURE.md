@@ -25,9 +25,11 @@
 
 **Loading.** The script tag points at `openparley.js`, a loader of under 1 KB gzipped (`loader.ts`). It reads the `data-*` attributes and asks `gate.ts` whether this visitor needs OpenParley. That check is synchronous and uses no network. Only if the answer is yes does it `import()` the overlay, `openparley-app-<hash>.js`, from next to itself. The app's file name contains a content hash, so it is cached forever; the loader is cached for 5 minutes, so a release takes effect within minutes.
 
+**Where it shows.** A team server serves `openparley.js?project=KEY`: the same loader with one line in front that writes the project key and its production sites (`data-production`, space-separated) onto the script tag before the loader reads it, so the admin's copied tag needs no attributes and the same tag ships to every environment. The loader then picks `members` on a production site (exact origin or `https://*.` subdomain match, `onProduction` in `gate.ts`) and `always` everywhere else, so local dev, staging and every feature-branch deploy show OpenParley without setup, listed or not. A changed production list reaches sites within the loader's 5-minute cache. An explicit `data-launcher` overrides this; it's what links-only sites and `mount()` use.
+
 | `data-launcher` | The overlay loads when… |
 |-----------------|-------------------------|
-| `always` (default) | always |
+| `always` (default off production) | always |
 | `auto` | `#openparley` or a thread link was opened in this browser once (`openparley:v1:enabled`) |
 | `members` | someone signed in to the team server in this browser (`openparley:v1:member:<server>`), or the URL contains `#openparley` or a thread link |
 
@@ -80,7 +82,7 @@ The hash never reaches any server. Team-mode links are just `#parley=t.<threadId
 
 ## Team mode
 
-**Embedding.** `<script src="https://sync.example.com/openparley.js" data-project="KEY" data-launcher="members">`. The server URL defaults to the script's origin. The server serves the loader and the hashed app, cross-origin (`Access-Control-Allow-Origin: *`) so the dynamic `import()` works from any site. A host page with a Content-Security-Policy must allow the server's origin in `script-src` and `connect-src`.
+**Embedding.** `<script src="https://sync.example.com/openparley.js?project=KEY" defer>`. The server URL defaults to the script's origin. The server serves the loader and the hashed app, cross-origin (`Access-Control-Allow-Origin: *`) so the dynamic `import()` works from any site. A host page with a Content-Security-Policy must allow the server's origin in `script-src` and `connect-src`.
 
 **Sign-in handshake:**
 
@@ -131,7 +133,7 @@ Delivery is channel-agnostic: a digest goes to every `Channel` the user has swit
 **Admin.** Server-rendered pages:
 
 - `/setup` takes a one-time token printed at first boot.
-- `/admin` manages projects, origins, members and invites (admins), and each user's own agents. It lists every non-wildcard site as `<origin>/#openparley`, which switches the overlay on for that browser even with `data-launcher="members"`; accepting an invite lands on it with a welcome.
+- `/admin` manages projects, origins, members and invites (admins), and each user's own agents. A project has two lists of origins: production sites (OpenParley only for signed-in teammates; written into the project's loader) and other sites. Both are allowed to sign in (`projects.origins` holds all of them, `projects.production` the production ones). It lists every non-wildcard site as `<origin>/#openparley`, which switches the overlay on for that browser, also on production; accepting an invite lands on it with a welcome.
 - Invites can carry an email address. With `RESEND_API_KEY`/`MAIL_FROM` (or Cloud's mailer, passed to every workspace) the invite is emailed, replies going to the inviter; otherwise, or if sending fails, the admin gets the link to send. `MAIL_LOG=1` (used by `bun run dev`) writes emails to the log instead.
 - Every user sets their **Notifications** there (see below).
 - `/invite/:token` creates an account.
@@ -204,6 +206,6 @@ Not built yet: backups (plan: continuous per-file replication such as Litestream
 
 ## Security notes
 
-- Comment text is rendered as text, never as HTML, and links aren't made clickable. A crafted share link can display a thread on your site, as with any link-based tool; use `data-launcher="members"` (team) or `"auto"` (links only) on public production sites.
+- Comment text is rendered as text, never as HTML, and links aren't made clickable. A crafted share link can display a thread on your site, as with any link-based tool; list public sites as production sites (team) or use `data-launcher="auto"` (links only) there.
 - The API token sits in the host page's `localStorage`, so an XSS on that site can read it. The token only grants OpenParley access and can be revoked by signing out or removing the user.
 - Failed logins are rate limited per IP and email, failed invite redemptions per IP (in memory, single process). Successful attempts never count, so a whole office behind one IP can sign up. Set `TRUST_PROXY=1` behind a reverse proxy.

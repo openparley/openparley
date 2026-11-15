@@ -93,9 +93,10 @@ test('the thread counter starts at the existing number of threads', () => {
   const path = join(dir, 'old.db');
   const db = openDatabase(path);
   db.exec(`INSERT INTO users (id, email, name, password_hash, role, created_at) VALUES ('u', 'a@b.c', 'A', 'x', 'owner', 0);
-    INSERT INTO projects VALUES ('p', 'P', '[]', 0);
+    INSERT INTO projects (id, name, origins, created_at) VALUES ('p', 'P', '[]', 0);
     INSERT INTO threads (id, project_id, page, anchor, status, status_at, author_id, created_at) VALUES ('t1', 'p', '/', '{}', 'open', 0, 'u', 0), ('t2', 'p', '/', '{}', 'open', 0, 'u', 0);
     DROP INDEX threads_environment; ALTER TABLE threads DROP COLUMN search; ALTER TABLE threads DROP COLUMN hash;
+    ALTER TABLE projects DROP COLUMN production;
     DROP TABLE email_confirmations; DROP TABLE used_assertions; DROP INDEX users_github;
     ALTER TABLE users DROP COLUMN email_verified_at; ALTER TABLE users DROP COLUMN github_id; ALTER TABLE users DROP COLUMN github_login;
     DROP INDEX users_handle; ALTER TABLE users DROP COLUMN handle;

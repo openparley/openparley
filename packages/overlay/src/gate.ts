@@ -23,6 +23,17 @@ export function memberKey(server: string): string {
   return `openparley:v1:member:${normalizeServer(server)}`;
 }
 
+/**
+ * Whether `origin` is one of a project's production sites: exact origins, or `https://*.example.com`
+ * for any subdomain (same scheme and port, never the base itself), as the server normalises them.
+ */
+export function onProduction(entries: readonly string[], origin: string = location.origin): boolean {
+  return entries.some((entry) => {
+    const [scheme, base] = entry.split('*');
+    return base ? origin.startsWith(scheme!) && origin.endsWith(base) && origin.length > entry.length - 1 : entry === origin;
+  });
+}
+
 /** True when the URL asks for the overlay: `#openparley` or a thread share link. */
 export function hashRequestsOverlay(hash: string = location.hash): boolean {
   return !OFF.test(hash) && (ON.test(hash) || SHARE.test(hash));

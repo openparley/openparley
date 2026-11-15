@@ -236,10 +236,10 @@
       <section>
         <div class="wrap">
           <h2>Set up <em>in two steps</em></h2>
-          <p>Add the script tag from your workspace to your site. Only signed-in teammates load OpenParley; every other visitor downloads a 1 KB loader.</p>
+          <p>Add the script tag from your workspace to your site. It shows on local dev and every preview deploy; on production only signed-in teammates load OpenParley, and every other visitor downloads a 1 KB loader.</p>
           <div class="s-setup" data-beat>
-            <pre><code>&lt;script src="https://you.openparley.dev/openparley.js"
-        data-project="…" data-launcher="members" defer&gt;&lt;/script&gt;</code></pre>
+            <pre><code>&lt;script src="https://you.openparley.dev/openparley.js?project=…"
+        defer&gt;&lt;/script&gt;</code></pre>
             <span class="s-pin" aria-hidden="true">5</span>
             <div class="s-bubble s-note" aria-hidden="true"><span class="s-av av-daan">DB</span><div><p class="s-meta"><b>Daan · Development</b></p><p>Visitors get a 1 KB loader. Only signed-in teammates load the rest.</p></div></div>
           </div>

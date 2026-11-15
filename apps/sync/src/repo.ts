@@ -22,9 +22,22 @@ export interface User {
 export interface Project {
   id: string;
   name: string;
+  /** Every site where teammates may sign in, production ones included. */
   origins: string[];
+  /** The sites customers use: there OpenParley loads only for signed-in teammates. Everywhere else it shows. */
+  production: string[];
   createdAt: number;
 }
+
+type ProjectRow = { id: string; name: string; origins: string; production: string; created_at: number };
+
+const projectFromRow = (row: ProjectRow): Project => ({
+  id: row.id,
+  name: row.name,
+  origins: JSON.parse(row.origins),
+  production: JSON.parse(row.production),
+  createdAt: row.created_at,
+});
 
 export interface Invite {
   id: string;
@@ -553,16 +566,24 @@ export class Repo {
 
   // --- projects ----------------------------------------------------------
 
-  createProject(name: string, origins: string[], id: string = randomId()): Project {
-    const project = { id, name, origins, createdAt: Date.now() };
+  /** Production sites are always also allowed sites, so they come first in `origins`. */
+  createProject(name: string, origins: string[], id: string = randomId(), production: string[] = []): Project {
+    const project = { id, name, origins: [...new Set([...production, ...origins])], production, createdAt: Date.now() };
     this.db
-      .query('INSERT INTO projects (id, name, origins, created_at) VALUES ($id, $name, $origins, $createdAt)')
-      .run({ ...project, origins: JSON.stringify(origins) });
+      .query('INSERT INTO projects (id, name, origins, production, created_at) VALUES ($id, $name, $origins, $production, $createdAt)')
+      .run({ ...project, origins: JSON.stringify(project.origins), production: JSON.stringify(production) });
     return project;
   }
 
-  updateProject(id: string, name: string, origins: string[]): void {
-    this.db.query('UPDATE projects SET name = $name, origins = $origins WHERE id = $id').run({ id, name, origins: JSON.stringify(origins) });
+  /** Without `production`, the project's production sites stay as they are (and stay allowed). */
+  updateProject(id: string, name: string, origins: string[], production?: string[]): void {
+    const current = production ?? this.findProject(id)?.production ?? [];
+    this.db.query('UPDATE projects SET name = $name, origins = $origins, production = $production WHERE id = $id').run({
+      id,
+      name,
+      origins: JSON.stringify([...new Set([...current, ...origins])]),
+      production: JSON.stringify(current),
+    });
   }
 
   deleteProject(id: string): void {
@@ -570,17 +591,12 @@ export class Repo {
   }
 
   findProject(id: string): Project | null {
-    const row = this.db
-      .query<{ id: string; name: string; origins: string; created_at: number }, { id: string }>('SELECT * FROM projects WHERE id = $id')
-      .get({ id });
-    return row ? { id: row.id, name: row.name, origins: JSON.parse(row.origins), createdAt: row.created_at } : null;
+    const row = this.db.query<ProjectRow, { id: string }>('SELECT * FROM projects WHERE id = $id').get({ id });
+    return row ? projectFromRow(row) : null;
   }
 
   listProjects(): Project[] {
-    return this.db
-      .query<{ id: string; name: string; origins: string; created_at: number }, []>('SELECT * FROM projects ORDER BY created_at')
-      .all()
-      .map((row) => ({ id: row.id, name: row.name, origins: JSON.parse(row.origins), createdAt: row.created_at }));
+    return this.db.query<ProjectRow, []>('SELECT * FROM projects ORDER BY created_at').all().map(projectFromRow);
   }
 
   /** Whether any project lists this origin, exactly or through a wildcard. */

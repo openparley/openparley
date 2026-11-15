@@ -43,7 +43,7 @@ for (let i = 0; i < active; i++) {
   const setupToken = cloud.control.find(slug)!.setupToken;
   await go('/setup', { token: setupToken, name: 'Owner', email: 'o@example.com', password: 'correct horse battery' });
   await go('/admin/projects', { name: 'Site', origins: SITE });
-  const project = /data-project=(?:&quot;|")([\w-]+)/.exec(await go('/admin'))![1]!;
+  const project = /openparley\.js\?project=([\w-]+)/.exec(await go('/admin'))![1]!;
   const token = /"token":"([^"]+)"/.exec(await go(`/connect?project=${project}&origin=${encodeURIComponent(SITE)}`))![1]!;
   tokens.push({ slug, token, project });
   for (let t = 0; t < 10; t++) {

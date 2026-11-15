@@ -26,9 +26,9 @@ test('a provisioned cloud workspace works end to end, and can be paused', async 
   await expect(admin).toHaveURL(`${workspace}/admin`);
   await expect(admin.getByText('1 of 5 seats used')).toBeVisible();
   await admin.getByLabel('Name', { exact: true }).fill('Website');
-  await admin.getByLabel('Allowed sites (one per line)').fill(SITE_URL);
+  await admin.getByLabel('Other sites').fill(SITE_URL);
   await admin.getByRole('button', { name: 'Create project' }).click();
-  const project = /data-project="([\w-]+)"/.exec((await admin.locator('pre').first().textContent())!)![1]!;
+  const project = /openparley\.js\?project=([\w-]+)/.exec((await admin.locator('pre').first().textContent())!)![1]!;
 
   // On their website, the overlay talks to the cloud workspace.
   const site = await context.newPage();

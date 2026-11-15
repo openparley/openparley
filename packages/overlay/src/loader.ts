@@ -1,7 +1,9 @@
 // The <script> tag entry. Deliberately tiny: it decides whether this visitor needs OpenParley
 // and only then fetches the real overlay (a separate, content-hashed file next to this one).
-//   <script src="https://your-sync-server/openparley.js" data-project="..." data-launcher="members" defer></script>
-import { whenGateOpens, type Launcher } from './gate';
+//   <script src="https://your-sync-server/openparley.js?project=KEY" defer></script>
+// The server serves that per-project copy with `data-project` and `data-production` (the project's
+// production sites, space-separated) written onto this tag, so deciding still needs no request.
+import { onProduction, whenGateOpens, type Launcher } from './gate';
 
 declare const __APP_FILE__: string;
 
@@ -9,7 +11,9 @@ const script = document.currentScript as HTMLScriptElement | null;
 const data = script?.dataset ?? {};
 const project = data.project || undefined;
 const server = data.server || (project && script?.src ? new URL(script.src).origin : undefined);
-const launcher: Launcher = data.launcher === 'auto' || data.launcher === 'members' ? data.launcher : 'always';
+const production = data.production?.split(' ').filter(Boolean) ?? [];
+const explicit = data.launcher === 'always' || data.launcher === 'auto' || data.launcher === 'members' ? data.launcher : null;
+const launcher: Launcher = explicit ?? (project && onProduction(production) ? 'members' : 'always');
 const shortcut = data.shortcut;
 const shortcutPriority = data.shortcutPriority === 'openparley' ? 'openparley' : 'page';
 const { environment, revision } = data;

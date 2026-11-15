@@ -67,7 +67,27 @@ export function createApp({ db, config, setupToken, mailer = config.mail ? resen
       'access-control-allow-origin': '*',
     });
   };
-  app.get('/openparley.js', (c) => serveOverlay(c, 'openparley.js', 'public, max-age=300'));
+  // `?project=KEY` is the script tag admins copy: the loader with the project key and its production
+  // sites written onto the tag before it reads them. A change on the admin page reaches every site within
+  // the loader's cache time, and visitors still make no extra request.
+  app.get('/openparley.js', async (c) => {
+    const id = c.req.query('project');
+    if (id === undefined) return serveOverlay(c, 'openparley.js', 'public, max-age=300');
+    const project = repo.findProject(id);
+    const asset = Bun.file(join(config.overlayDir, 'openparley.js'));
+    const headers = { 'content-type': 'text/javascript; charset=utf-8', 'access-control-allow-origin': '*' };
+    const problem = !project
+      ? `There's no project ${id} on ${config.publicUrl}. Copy the script tag from the admin page again.`
+      : !(await asset.exists())
+        ? `The server at ${config.publicUrl} has no built overlay. Run \`bun run build\` in its repository.`
+        : null;
+    // A script answered with an error status never runs, so the problem would only show as a failed request.
+    if (problem) return c.body(`console.error(${JSON.stringify(`[openparley] ${problem}`)});\n`, 200, { ...headers, 'cache-control': 'no-store' });
+    const data = JSON.stringify({ project: project!.id, production: project!.production.join(' ') });
+    // The source map would be off by the added line, so this copy goes without.
+    const loader = (await asset.text()).replace(/\n?\/\/# sourceMappingURL=.*\s*$/, '\n');
+    return c.body(`(s=>s&&Object.assign(s.dataset,${data}))(document.currentScript);\n${loader}`, 200, { ...headers, 'cache-control': 'public, max-age=300' });
+  });
   app.get('/openparley.js.map', (c) => serveOverlay(c, 'openparley.js.map', 'public, max-age=300'));
   app.get('/:file{openparley-app-[a-z0-9]+\\.js(?:\\.map)?}', (c) =>
     serveOverlay(c, c.req.param('file'), 'public, max-age=31536000, immutable'),

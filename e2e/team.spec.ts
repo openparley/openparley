@@ -13,7 +13,7 @@ test.beforeAll(async () => {
   await admin.post('/setup', { form: { token: 'e2e-setup', ...owner } });
   await admin.post('/login', { form: owner });
   await admin.post('/admin/projects', { form: { name: 'Shop', origins: SITE_URL } });
-  const projects = [...(await (await admin.get('/admin')).text()).matchAll(/data-project=(?:&quot;|")([\w-]+)/g)];
+  const projects = [...(await (await admin.get('/admin')).text()).matchAll(/openparley\.js\?project=([\w-]+)/g)];
   projectId = projects.at(-1)![1]!;
   inviteLink = /(http:\/\/localhost:4174\/invite\/[\w-]+)/.exec(await (await admin.post('/admin/invites', { form: { role: 'member' } })).text())![1]!;
   await admin.dispose();
@@ -225,7 +225,7 @@ test('threads stay in the environment they were made in; other environments are 
   const admin = await request.newContext({ baseURL: SYNC_URL, extraHTTPHeaders: { origin: SYNC_URL } });
   await admin.post('/login', { form: { email: 'olivia@example.com', password: 'correct horse battery' } });
   await admin.post('/admin/projects', { form: { name: 'Environments', origins: `${SITE_URL}\n${other}` } });
-  const project = [...(await (await admin.get('/admin')).text()).matchAll(/data-project=(?:&quot;|")([\w-]+)/g)].at(-1)![1]!;
+  const project = [...(await (await admin.get('/admin')).text()).matchAll(/openparley\.js\?project=([\w-]+)/g)].at(-1)![1]!;
   await admin.dispose();
 
   const context = await browser.newContext();
@@ -303,7 +303,7 @@ test('an admin adds a new site from the sign-in window in one click', async ({ b
   const admin = await request.newContext({ baseURL: SYNC_URL, extraHTTPHeaders: { origin: SYNC_URL } });
   await admin.post('/login', { form: { email: 'olivia@example.com', password: 'correct horse battery' } });
   await admin.post('/admin/projects', { form: { name: 'One click', origins: SITE_URL } });
-  const project = [...(await (await admin.get('/admin')).text()).matchAll(/data-project=(?:&quot;|")([\w-]+)/g)].at(-1)![1]!;
+  const project = [...(await (await admin.get('/admin')).text()).matchAll(/openparley\.js\?project=([\w-]+)/g)].at(-1)![1]!;
   await admin.dispose();
 
   const context = await browser.newContext();
@@ -323,9 +323,18 @@ test('an admin adds a new site from the sign-in window in one click', async ({ b
   await context.close();
 });
 
-test.describe('launcher="members" on a production site', () => {
-  const url = () => `${SITE_URL}/team.html?project=${projectId}&launcher=members`;
+test.describe('on a production site', () => {
+  let liveProject = '';
+  const url = () => `${SITE_URL}/team.html?project=${liveProject}`;
   const owner = { email: 'olivia@example.com', password: 'correct horse battery' };
+
+  test.beforeAll(async () => {
+    const admin = await request.newContext({ baseURL: SYNC_URL, extraHTTPHeaders: { origin: SYNC_URL } });
+    await admin.post('/login', { form: owner });
+    await admin.post('/admin/projects', { form: { name: 'Live shop', production: SITE_URL } });
+    liveProject = [...(await (await admin.get('/admin')).text()).matchAll(/openparley\.js\?project=([\w-]+)/g)].at(-1)![1]!;
+    await admin.dispose();
+  });
 
   function appRequests(page: Page): string[] {
     const urls: string[] = [];
@@ -337,12 +346,18 @@ test.describe('launcher="members" on a production site', () => {
 
   test('ordinary visitors only download the tiny loader', async ({ page }) => {
     const app = appRequests(page);
-    const loader = page.waitForRequest(`${SYNC_URL}/openparley.js`);
+    const loader = page.waitForRequest(`${SYNC_URL}/openparley.js?project=${liveProject}`);
     await page.goto(url());
     await loader;
     await page.waitForLoadState('networkidle');
     expect(app).toEqual([]);
     await expect(page.locator('openparley-overlay')).toHaveCount(0);
+  });
+
+  test('the same tag shows OpenParley on every other site, listed or not, like a fresh preview deploy', async ({ page }) => {
+    await page.goto(`${SITE_URL.replace('localhost', '127.0.0.1')}/team.html?project=${liveProject}`);
+    await page.getByRole('button', { name: /^Show threads/ }).click();
+    await expect(page.getByRole('toolbar', { name: 'OpenParley' }).getByRole('button', { name: 'Sign in' })).toBeVisible();
   });
 
   test('a teammate switches it on once; it then loads on every visit until they sign out', async ({ browser }) => {

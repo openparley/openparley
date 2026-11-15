@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { SETUP_TOKEN, harness } from './harness';
 
 const dir = mkdtempSync(join(tmpdir(), 'openparley-assets-'));
-writeFileSync(join(dir, 'openparley.js'), '/* loader */');
+writeFileSync(join(dir, 'openparley.js'), '/* loader */\n//# sourceMappingURL=openparley.js.map\n');
 writeFileSync(join(dir, 'openparley-app-abc123.js'), '/* app */');
 writeFileSync(join(dir, 'secret.txt'), 'nope');
 writeFileSync(join(dir, 'openparley-font-latin-1a2b3c4d.woff2'), 'font');
@@ -22,6 +22,24 @@ test('serves the loader with a short cache and the hashed app as immutable, cros
   expect(await bundle.text()).toBe('/* app */');
   expect(bundle.headers.get('content-type')).toContain('text/javascript');
   expect(bundle.headers.get('cache-control')).toContain('immutable');
+});
+
+test('?project= serves the loader with the project key and its production sites written onto the tag', async () => {
+  const { app, repo } = harness({ overlayDir: dir });
+  const project = repo.createProject('Shop', ['http://localhost:5173'], 'shop-key', ['https://shop.test', 'https://*.eu.shop.test']);
+  const res = await app.request(`http://parley.test/openparley.js?project=${project.id}`);
+  expect(res.status).toBe(200);
+  expect(res.headers.get('cache-control')).toBe('public, max-age=300');
+  expect(res.headers.get('access-control-allow-origin')).toBe('*');
+  expect(await res.text()).toBe(
+    '(s=>s&&Object.assign(s.dataset,{"project":"shop-key","production":"https://shop.test https://*.eu.shop.test"}))(document.currentScript);\n/* loader */\n',
+  );
+
+  // The script runs either way, so a wrong key shows up in the console instead of as a silent failed request.
+  const unknown = await app.request('http://parley.test/openparley.js?project=nope');
+  expect(unknown.status).toBe(200);
+  expect(unknown.headers.get('cache-control')).toBe('no-store');
+  expect(await unknown.text()).toContain("console.error(\"[openparley] There's no project nope on");
 });
 
 test('only serves overlay files', async () => {

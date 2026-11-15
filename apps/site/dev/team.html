@@ -10,11 +10,11 @@
     <link rel="stylesheet" href="/brand/fonts.css" />
     <link rel="stylesheet" href="/site.css" />
     <script>
-      // Dev only: loads the overlay from the local team server. `?launcher=members` tries production mode.
+      // Dev only: loads the overlay from the local team server. `?launcher=members` behaves like a production site.
       const script = document.createElement('script');
-      script.src = '{{SYNC_URL}}/openparley.js';
-      script.dataset.project = 'dev';
-      script.dataset.launcher = new URLSearchParams(location.search).get('launcher') ?? 'always';
+      script.src = '{{SYNC_URL}}/openparley.js?project=dev';
+      const launcher = new URLSearchParams(location.search).get('launcher');
+      if (launcher) script.dataset.launcher = launcher;
       script.defer = true;
       document.head.append(script);
     </script>
@@ -23,7 +23,7 @@
     <header class="wrap nav">
       <a class="brand" href="/"><img src="/brand/logo-light.svg" alt="OpenParley" width="165" height="40" /></a>
       <a href="/team">Team playground</a>
-      <a href="/team?launcher=members">Members mode</a>
+      <a href="/team?launcher=members">As production</a>
       <a href="{{SYNC_URL}}/admin">Server admin</a>
     </header>
     <main>
@@ -36,8 +36,8 @@
             be both at once.
           </p>
           <p>
-            <a href="/team?launcher=members">Members mode</a> loads nothing until you visit
-            <a href="/team?launcher=members#openparley">with <code>#openparley</code></a> and sign in, just like production.
+            <a href="/team?launcher=members">As production</a> behaves like a site listed under Production sites: it loads nothing until you
+            visit <a href="/team?launcher=members#openparley">with <code>#openparley</code></a> and sign in.
           </p>
           <div class="mock">
             <div class="product">
