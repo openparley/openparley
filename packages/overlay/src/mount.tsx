@@ -17,8 +17,6 @@ export interface OverlayOptions {
   server?: string;
   /**
    * `always` (default): the launcher is visible to every visitor.
-   * `auto`: hidden until someone opens a thread link or visits with `#openparley` in the URL;
-   * after that it stays on for that browser. `#openparley=off` turns it off again.
    * `members` (needs `project`): only loads in browsers where someone signed in to the team
    * server. Teammates switch it on the first time with `#openparley` or a team thread link.
    */

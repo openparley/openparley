@@ -171,36 +171,6 @@ test('the thread card never covers its own pin', async ({ page }) => {
   expect(overlaps).toBe(false);
 });
 
-test('launcher="auto" stays hidden until switched on, and remembers', async ({ page }) => {
-  const overlay = page.locator('openparley-overlay');
-  const toolbar = page.getByRole('toolbar', { name: 'OpenParley' });
-  const appRequests: string[] = [];
-  page.on('request', (request) => {
-    if (/openparley-app-/.test(request.url())) appRequests.push(request.url());
-  });
-
-  await page.goto('/auto.html');
-  await page.waitForLoadState('networkidle');
-  await expect(overlay).toHaveCount(0);
-  expect(appRequests).toEqual([]);
-
-  // Asking for it opens the toolbar straight away and cleans the address bar.
-  await page.goto('/auto.html#openparley');
-  await expect(toolbar).toBeVisible();
-  await expect.poll(() => new URL(page.url()).hash).toBe('');
-  await page.goto('/auto.html');
-  await expect(toolbar).toBeVisible();
-
-  await page.goto('/auto.html#openparley=off');
-  await page.reload();
-  await page.waitForLoadState('networkidle');
-  await expect(overlay).toHaveCount(0);
-
-  // Switching on via the hash also works without a reload.
-  await page.evaluate(() => (location.hash = 'openparley'));
-  await expect(toolbar).toBeVisible();
-});
-
 test('pins stay put when hovered or selected, so they can be clicked', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await openOverlay(page);

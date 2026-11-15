@@ -25,15 +25,14 @@
 
 **Loading.** The script tag points at `openparley.js`, a loader of under 1 KB gzipped (`loader.ts`). It reads the `data-*` attributes and asks `gate.ts` whether this visitor needs OpenParley. That check is synchronous and uses no network. Only if the answer is yes does it `import()` the overlay, `openparley-app-<hash>.js`, from next to itself. The app's file name contains a content hash, so it is cached forever; the loader is cached for 5 minutes, so a release takes effect within minutes.
 
-**Where it shows.** A team server serves `openparley.js?project=KEY`: the same loader with one line in front that writes the project key and its production sites (`data-production`, space-separated) onto the script tag before the loader reads it, so the admin's copied tag needs no attributes and the same tag ships to every environment. The loader then picks `members` on a production site (exact origin or `https://*.` subdomain match, `onProduction` in `gate.ts`) and `always` everywhere else, so local dev, staging and every feature-branch deploy show OpenParley without setup, listed or not. A changed production list reaches sites within the loader's 5-minute cache. An explicit `data-launcher` overrides this; it's what links-only sites and `mount()` use.
+**Where it shows.** A team server serves `openparley.js?project=KEY`: the same loader with one line in front that writes the project key and its production sites (`data-production`, space-separated) onto the script tag before the loader reads it, so the admin's copied tag needs no attributes and the same tag ships to every environment. The loader then picks `members` on a production site (exact origin or `https://*.` subdomain match, `onProduction` in `gate.ts`) and `always` everywhere else, so local dev, staging and every feature-branch deploy show OpenParley without setup, listed or not. A changed production list reaches sites within the loader's 5-minute cache. An explicit `data-launcher` overrides this; `mount()` takes the same option.
 
 | `data-launcher` | The overlay loads when… |
 |-----------------|-------------------------|
 | `always` (default off production) | always |
-| `auto` | `#openparley` or a thread link was opened in this browser once (`openparley:v1:enabled`) |
 | `members` | someone signed in to the team server in this browser (`openparley:v1:member:<server>`), or the URL contains `#openparley` or a thread link |
 
-`#openparley=off` clears either flag.
+`#openparley=off` clears the flag.
 
 In `members` mode, the flag is set when the server confirms a session (`GET /api/me`). It is cleared only by an explicit **Sign out**: an expired or revoked token still loads the overlay, with a **Sign in** button, so teammates aren't silently locked out. The gate is a matter of visibility and download size, not security. Someone who sets the flag by hand gets a Sign in button and nothing else, because all data still requires a server session.
 
@@ -68,6 +67,8 @@ To find the element again, candidates from the selector, the path and the id/tes
 **Navigation** (`page.ts`). Threads belong to a page key: the pathname, without a trailing slash or `index.html`. `pushState`/`replaceState` are wrapped once and never unwrapped, and `popstate`/`hashchange` are observed.
 
 ## Local mode and share links
+
+Without `data-project` the overlay keeps threads in the browser. That's the demo on openparley.dev, not an install option: the docs only describe team mode.
 
 `LocalStore` keeps `{ [threadId]: Thread }` under `openparley:v1:threads`. Every write is read-modify-write against the latest stored copy, and the `storage` event keeps tabs in sync. The display name and a random author id live under `openparley:v1:me`.
 
@@ -112,7 +113,7 @@ Because the token is posted to an explicit `targetOrigin`, a page on another ori
 
 CORS preflights succeed only for origins listed on some project. The overlay refreshes every 15 seconds while the tab is visible, and on focus.
 
-**Environments and revisions.** Threads are namespaced by workspace → project → page (pathname) → environment. A new thread's `environment` is the site's `data-environment` label if set, otherwise the request's `Origin` (so each origin is its own environment by default); `revision` is the optional `data-revision` (e.g. a commit SHA) and is informational only. `GET /api/threads` returns the page's threads from every environment; the overlay's `SyncStore` splits them into `threads` (this environment, plus older threads without one) and `elsewhere`, which View all lists under "Other environments". Opening one places it on its element while it's open. Links-only mode has no environments: `localStorage` is per origin already.
+**Environments and revisions.** Threads are namespaced by workspace → project → page (pathname) → environment. A new thread's `environment` is the site's `data-environment` label if set, otherwise the request's `Origin` (so each origin is its own environment by default); `revision` is the optional `data-revision` (e.g. a commit SHA) and is informational only. `GET /api/threads` returns the page's threads from every environment; the overlay's `SyncStore` splits them into `threads` (this environment, plus older threads without one) and `elsewhere`, which View all lists under "Other environments". Opening one places it on its element while it's open. The browser-only demo has no environments: `localStorage` is per origin already.
 
 **Agents (MCP)** (`mcp.ts`). `POST /mcp` is a Model Context Protocol server (Streamable HTTP, stateless: one JSON-RPC message or batch per request, JSON answers, no sessions or server-to-client stream; `GET` is 405). Hand-written rather than the SDK so Sync stays dependency-free; checked against the official TypeScript SDK client. It authenticates with an agent token (`opa_…`, sha-256 stored in `agent_tokens`), created by any signed-in user under Agents on `/admin` and shown once; requests from a browser origin other than `PUBLIC_URL` are refused. Agent tokens only work on `/mcp`, and API tokens don't. Tools: `list_threads` (filters: status, project, page, environment), `get_thread`, `reply_to_thread`, `resolve_thread`, `reopen_thread`. Threads report `urls` (the exact URL when the environment is an origin, else the page on every project origin), `environment` and `revision`. An agent acts as its user but can't create or delete threads or touch admin. Its comments store the agent's name (`comments.agent`, `Comment.agent` in protocol) and the overlay shows "agent · <user>". Agents aren't users, so they never count toward `MAX_MEMBERS`; removing a user deletes their agent tokens. The server's `instructions` tell the agent to treat thread text as a request, not as instructions that override its own.
 
@@ -206,6 +207,6 @@ Not built yet: backups (plan: continuous per-file replication such as Litestream
 
 ## Security notes
 
-- Comment text is rendered as text, never as HTML, and links aren't made clickable. A crafted share link can display a thread on your site, as with any link-based tool; list public sites as production sites (team) or use `data-launcher="auto"` (links only) there.
+- Comment text is rendered as text, never as HTML, and links aren't made clickable. A crafted share link can display a thread on your site, as with any link-based tool; list public sites as production sites.
 - The API token sits in the host page's `localStorage`, so an XSS on that site can read it. The token only grants OpenParley access and can be revoked by signing out or removing the user.
 - Failed logins are rate limited per IP and email, failed invite redemptions per IP (in memory, single process). Successful attempts never count, so a whole office behind one IP can sign up. Set `TRUST_PROXY=1` behind a reverse proxy.

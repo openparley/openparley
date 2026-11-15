@@ -46,7 +46,6 @@
         <a href="#using">Using the overlay</a>
         <a href="#anchors">How elements are found</a>
         <a href="#privacy">Links and privacy</a>
-        <a href="#links">Without a server</a>
         <a href="#limits">Limitations</a>
       </nav>
       <article>
@@ -206,9 +205,8 @@ docker logs &lt;container&gt;                        # the setup link</code></pr
             <td>
               Overrides where OpenParley shows; the tag from your admin page doesn't need it. <code>always</code> loads it for every visitor
               (the default outside production sites). <code>members</code> (team mode) loads it only in browsers where someone signed in to your
-              server, as on production sites; see <a href="#production">On production</a>. <code>auto</code> (links only) loads it once
-              someone opens a thread link or visits with <code>#openparley</code>, and keeps it on in that browser. <code>#openparley=off</code>
-              switches <code>members</code> and <code>auto</code> off again.
+              server, as on production sites; see <a href="#production">On production</a>. <code>#openparley=off</code> switches
+              <code>members</code> off again in that browser.
             </td>
           </tr>
           <tr>
@@ -278,34 +276,15 @@ overlay.destroy();</code></pre>
 
         <h2 id="privacy">Links and privacy</h2>
         <p>
-          The conversation in a link is stored after the <code>#</code>. Browsers never send that part to the server, so it doesn't show up in
-          your server logs or analytics. It is visible to anyone who has the link. Team-server links contain only an ID; the content stays on your
-          server and needs a sign-in.
+          A link to a thread contains only its ID, after the <code>#</code>: the conversation stays on your server and needs a sign-in. (The demo
+          on openparley.dev has no server, so its links carry the whole conversation instead, still after the <code>#</code>, which browsers
+          never send to a server.)
         </p>
-        <p>
-          Anyone can craft a link that shows a thread on your site, as with any link-based tool. Comments are always shown as plain text, never as
-          HTML or clickable links. With a workspace, list your public sites under <strong>Production sites</strong>; without one, use
-          <code>data-launcher="auto"</code> there.
-        </p>
-
-        <h2 id="links">Without a server</h2>
-        <p>For a quick try or a one-off review, OpenParley also runs without any server. Threads stay in the browser and travel inside links; there are no accounts, no team and no agent access.</p>
-        <p>Build the overlay once and host the file next to your site:</p>
-        <pre><code>git clone https://github.com/openparley/openparley
-cd openparley
-bun install
-bun run build            # writes packages/overlay/dist/</code></pre>
-        <p>Host every file in <code>packages/overlay/dist</code> together: <code>openparley.js</code> is a small loader that fetches <code>openparley-app-&lt;hash&gt;.js</code> from the same folder. Cache the app and font files forever (their names change with every release) and the loader briefly.</p>
-        <pre><code>&lt;script src="/openparley.js" defer&gt;&lt;/script&gt;</code></pre>
-        <p>
-          Threads are saved in each visitor's browser (<code>localStorage</code>). <strong>Copy link</strong> on a thread produces a URL that
-          contains the whole conversation. When someone opens it, the thread is added to their browser and opened on the element. If they
-          reply, they copy a new link and send it back. Replies don't sync on their own; that's what a workspace is for.
-        </p>
+        <p>Comments are always shown as plain text, never as HTML or clickable links.</p>
 
         <h2 id="limits">Limitations</h2>
         <ul>
-          <li>Desktop browsers only for now. Touch devices can view threads but picking elements is not tuned for them.</li>
+          <li>Tested in Chromium only. On touch screens you tap an element to highlight it and tap again to pick it; that's tested in emulation, not yet on real phones.</li>
           <li>Sites that route with the URL hash (<code>#/page</code>) are treated as a single page.</li>
           <li>Elements inside iframes and closed shadow DOM can't be picked individually.</li>
           <li>OpenParley checks for new replies every 15 seconds and when you return to the tab, not instantly.</li>

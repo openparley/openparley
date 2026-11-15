@@ -12,7 +12,7 @@ const data = script?.dataset ?? {};
 const project = data.project || undefined;
 const server = data.server || (project && script?.src ? new URL(script.src).origin : undefined);
 const production = data.production?.split(' ').filter(Boolean) ?? [];
-const explicit = data.launcher === 'always' || data.launcher === 'auto' || data.launcher === 'members' ? data.launcher : null;
+const explicit = data.launcher === 'always' || data.launcher === 'members' ? data.launcher : null;
 const launcher: Launcher = explicit ?? (project && onProduction(production) ? 'members' : 'always');
 const shortcut = data.shortcut;
 const shortcutPriority = data.shortcutPriority === 'openparley' ? 'openparley' : 'page';

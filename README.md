@@ -55,8 +55,6 @@ docker logs <container>   # the setup link
 
 Open the setup link the server prints, create a project (list your production site so customers never see OpenParley) and paste the script tag from the admin page. See [Self-hosting](https://openparley.dev/docs#server) for every setting.
 
-**Links only, no server.** Run `bun run build`, host the files in `packages/overlay/dist/` and add `<script src="/openparley.js" defer></script>`. Threads travel inside links; handy for a quick try.
-
 ## Develop
 
 ```bash
@@ -66,7 +64,7 @@ bun run dev
 
 | | |
 |-|-|
-| http://localhost:3000 | Landing page, which is also the links-only demo |
+| http://localhost:3000 | Landing page, with the demo (no server: threads stay in the browser and travel in links) |
 | http://localhost:3000/team | Team playground, talking to the local team server (`?launcher=members` behaves like a production site) |
 | http://localhost:3001/admin | Team server admin |
 
@@ -80,7 +78,7 @@ bun run e2e         # Playwright (Chromium)
 
 | Path | |
 |------|-|
-| `packages/overlay` | The embeddable UI: a 1 KB loader plus the overlay (Preact in a shadow root, ~28 KB gzipped) |
+| `packages/overlay` | The embeddable UI: a 1 KB loader plus the overlay (Preact in a shadow root, ~31 KB gzipped) |
 | `packages/protocol` | Shared data shapes |
 | `packages/brand` | Logos and fonts |
 | `apps/sync` | Self-hosted server (Bun, Hono, SQLite), with the MCP endpoint for agents |

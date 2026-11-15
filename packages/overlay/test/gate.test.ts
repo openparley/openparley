@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, test } from 'bun:test';
-import { gateOpen, hashRequestsOverlay, memberKey, onProduction, readFlag, setFlag } from '../src/gate';
+import { gateOpen, hashRequestsOverlay, memberKey, onProduction, readFlag, setFlag, whenGateOpens } from '../src/gate';
 
 const SERVER = 'https://parley.example.com';
 
@@ -17,16 +17,6 @@ test('#openparley=off is not mistaken for a thread link', () => {
   expect(hashRequestsOverlay('#openparley=off')).toBe(false);
   expect(hashRequestsOverlay('#section-openparley')).toBe(false);
   expect(hashRequestsOverlay('')).toBe(false);
-});
-
-describe('auto', () => {
-  test('stays off until switched on, then remembers until switched off', () => {
-    expect(gateOpen({ launcher: 'auto' }, '')).toBe(false);
-    expect(gateOpen({ launcher: 'auto' }, '#openparley')).toBe(true);
-    expect(gateOpen({ launcher: 'auto' }, '')).toBe(true);
-    expect(gateOpen({ launcher: 'auto' }, '#openparley=off')).toBe(false);
-    expect(gateOpen({ launcher: 'auto' }, '')).toBe(false);
-  });
 });
 
 describe('members', () => {
@@ -85,4 +75,16 @@ describe('production sites', () => {
     expect(onProduction(['https://*.prod.example.com:8443'], 'https://eu.prod.example.com')).toBe(false);
     expect(onProduction([], 'https://shop.example.com')).toBe(false);
   });
+});
+
+test('members: #openparley added later, without a reload, still opens it', () => {
+  let opened = 0;
+  location.hash = '';
+  const stop = whenGateOpens({ launcher: 'members', server: SERVER }, () => opened++);
+  expect(opened).toBe(0);
+  location.hash = '#openparley';
+  window.dispatchEvent(new HashChangeEvent('hashchange'));
+  expect(opened).toBe(1);
+  stop();
+  location.hash = '';
 });

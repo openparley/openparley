@@ -1,7 +1,7 @@
 // Decides whether the overlay loads at all. Shared by the tiny script-tag loader and `mount()`,
 // so it must stay dependency-free: everything imported here ships to every visitor.
 
-export type Launcher = 'always' | 'auto' | 'members';
+export type Launcher = 'always' | 'members';
 
 export interface GateOptions {
   launcher?: Launcher;
@@ -9,7 +9,6 @@ export interface GateOptions {
   server?: string;
 }
 
-const ENABLED_KEY = 'openparley:v1:enabled';
 const ON = /(^#|&)openparley(&|$)/;
 const OFF = /(^#|&)openparley=off(&|$)/;
 const SHARE = /(^#|&)parley=/;
@@ -41,25 +40,19 @@ export function hashRequestsOverlay(hash: string = location.hash): boolean {
 
 /**
  * - `always`: load for every visitor.
- * - `auto`: load once `#openparley` or a thread link was opened in this browser; `#openparley=off` resets.
  * - `members`: load only in browsers where someone signed in to the team server (or when the URL asks
  *   for it, so a teammate can sign in for the first time). `#openparley=off` resets.
  */
 export function gateOpen(options: GateOptions, hash: string = location.hash): boolean {
-  const launcher = options.launcher ?? 'always';
-  if (launcher === 'always') return true;
-  if (launcher === 'members' && !options.server) return false;
-  const key = launcher === 'members' ? memberKey(options.server!) : ENABLED_KEY;
+  if ((options.launcher ?? 'always') === 'always') return true;
+  if (!options.server) return false;
+  const key = memberKey(options.server);
   if (OFF.test(hash)) {
     setFlag(key, false);
     return false;
   }
-  if (hashRequestsOverlay(hash)) {
-    // A link only switches `auto` on for good; `members` waits for an actual sign-in.
-    if (launcher === 'auto') setFlag(key, true);
-    return true;
-  }
-  return readFlag(key);
+  // A link only shows it this once; the browser becomes a member's when someone actually signs in.
+  return hashRequestsOverlay(hash) || readFlag(key);
 }
 
 /** Runs `onOpen` as soon as the gate is open: now, or after a later `#openparley` hash change. */
