@@ -54,6 +54,23 @@ export function originMatches(entry: string, origin: string): boolean {
 
 export const allows = (entries: string[], origin: string) => entries.some((entry) => originMatches(entry, origin));
 
+/** Someone's own machine: `localhost`, `*.localhost`, `127.0.0.1`, `[::1]`. */
+export function isLoopback(origin: string): boolean {
+  const host = new URL(origin.replace('//*.', '//')).hostname;
+  return host === 'localhost' || host.endsWith('.localhost') || host === '[::1]' || /^127(\.\d+){3}$/.test(host);
+}
+
+/**
+ * The project's sites a teammate can open, best first: listed non-production ones (staging, where review
+ * happens), then production. Wildcards can't be opened, and loopback sites only work on the machine running
+ * them, so they count only when this server runs on loopback too (development).
+ */
+export function openableSites(project: { origins: string[]; production: string[] }, serverUrl: string): string[] {
+  const usable = (origin: string) => !isWildcard(origin) && (!isLoopback(origin) || isLoopback(serverUrl));
+  const others = project.origins.filter((origin) => !project.production.includes(origin));
+  return [...others, ...project.production].filter(usable);
+}
+
 type Located = { page: string; search?: string; hash?: string; environment?: string };
 
 /** The page's path with the query and route hash it was made on. */

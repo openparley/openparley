@@ -49,7 +49,7 @@ Before calling a change done: `bun run typecheck && bun run test && bun run e2e`
 - **Billing follows the subscription's `status`, not the webhook type.** Polar's `subscription.canceled` means "ends at period end" (still paid for); only `revoked`/status `canceled` ends the paid plan. An ended subscription drops the workspace to Free (data kept, new threads capped); billing never pauses a workspace, only an operator does. Keep webhook handling idempotent (delivery id) and order-safe (`modified_at`).
 - **Shapes live in `packages/protocol`.** Changing one is a breaking change for stored data and share links; bump the version. `apps/sync/test/api.test.ts` checks server output against the overlay's own validator.
 - **Migrations are append-only** (`apps/sync/src/db.ts` and `ee/cloud/src/control.ts`, tracked with `PRAGMA user_version`). Never edit one that shipped; Cloud runs every workspace database through them on open.
-- **A project's origin list is a security boundary:** only listed origins get a token from the sign-in popup. Admins widen it deliberately (admin page, or one click in the popup for the exact origin); never add sites automatically or for members.
+- **A project's origin list is a security boundary:** only listed origins get a sign-in code from `/connect`. Admins widen it deliberately (admin page, one click on `/connect` for the exact origin, or approving a member's request); never add sites automatically or for members.
 - **Untrusted input is validated at the edge:** share links in `overlay/src/share.ts` (`isThread`), API bodies in `sync/src/validation.ts` (zod). Comment text is always rendered as text, never HTML or autolinked.
 - **Overlay styling** is plain CSS in `overlay/src/ui/styles.css`, isolated by the shadow root. No Tailwind, no CSS frameworks. Use the `--op-*` custom properties.
 - **Positioning:** overlay elements are `position: fixed` and follow page elements through `Tracker` (one rAF pass, direct style writes). Don't move per-frame positions into component state. Cards are placed by `ui/Floating.tsx`: beside the element, never over it, never under the toolbar.
@@ -73,7 +73,7 @@ Before calling a change done: `bun run typecheck && bun run test && bun run e2e`
 - **Chrome blocks a routed (faked) page from calling a loopback server** (private network access). E2E pages that talk to local servers are real files in `e2e/fixtures/`.
 - **Playwright is pinned to 1.58.2** to match the locally installed Chromium. Upgrading means `bunx playwright install`.
 - **`*.localhost` resolves to the local machine in Chrome**, which is how Cloud workspaces (`acme.localhost:4000`) work in dev and e2e without DNS.
-- **Flaky tests are almost always test bugs here** (the overlay remembers being open for the browser session; a popup can close before a `close` listener attaches). Reproduce with `--repeat-each`, read the error context, fix the cause; never add retries or sleeps to hide it.
+- **Flaky tests are almost always test bugs here** (the overlay remembers being open for the browser session; signing in reloads the page, so wait for the state after the round trip). Reproduce with `--repeat-each`, read the error context, fix the cause; never add retries or sleeps to hide it.
 
 ## Working style for this repo
 

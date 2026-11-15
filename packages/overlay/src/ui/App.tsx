@@ -290,11 +290,7 @@ export function App({ host, store, tracker, share, startActive, onActiveChange, 
 
   function goTo(thread: Thread) {
     setListOpen(false);
-    try {
-      sessionStorage.setItem(PENDING_KEY, thread.id);
-    } catch {
-      // Without storage the page still opens, just without the thread.
-    }
+    savePending(thread.id);
     location.assign(pathOf(thread));
   }
 
@@ -326,7 +322,14 @@ export function App({ host, store, tracker, share, startActive, onActiveChange, 
 
   let primary: LauncherProps['primary'] = null;
   if (store.kind === 'sync' && state.status === 'signed-out') {
-    primary = { label: 'Sign in', onClick: () => void store.signIn().catch((err: Error) => notify(err.message, 'error')) };
+    primary = {
+      label: 'Sign in',
+      onClick: () => {
+        // A thread link waiting for the sign-in: its hash is long gone from the URL, so remember it across the round trip.
+        if (focus) savePending(focus.id);
+        store.signIn();
+      },
+    };
   } else if (state.status === 'loading') {
     primary = { label: 'Connecting…', onClick: () => {}, disabled: true };
   } else if (view.name === 'pick') {
@@ -464,6 +467,14 @@ export function App({ host, store, tracker, share, startActive, onActiveChange, 
       />
     </>
   );
+}
+
+function savePending(id: string): void {
+  try {
+    sessionStorage.setItem(PENDING_KEY, id);
+  } catch {
+    // Without storage the page still opens, just without the thread.
+  }
 }
 
 function takePending(): string | null {

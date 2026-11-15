@@ -1,4 +1,4 @@
-import type { MembersResponse, MeResponse, ThreadResponse, ThreadsResponse } from '@openparley/protocol';
+import type { ExchangeResponse, MembersResponse, MeResponse, ThreadResponse, ThreadsResponse } from '@openparley/protocol';
 import { Hono, type Context } from 'hono';
 import type { z } from 'zod';
 import type { Limits } from './config';
@@ -13,6 +13,16 @@ const isAdmin = (user: User) => user.role === 'owner' || user.role === 'admin';
 /** JSON API used by the overlay. Authenticated with bearer tokens from the /connect flow. */
 export function apiRoutes(repo: Repo, limits: Limits, notifier: Notifier): Hono<Env> {
   const api = new Hono<Env>();
+
+  // Before the token check: this is how a site gets its token. The code only works for the origin
+  // `/connect` sent it to, which the browser names in `Origin`.
+  api.post('/auth/exchange', async (c) => {
+    const body = (await c.req.json().catch(() => null)) as { code?: unknown } | null;
+    const origin = c.req.header('origin');
+    const user = typeof body?.code === 'string' && origin ? repo.useSignInCode(body.code, origin) : null;
+    if (!user) return c.json({ error: 'That sign-in has expired. Sign in again.' }, 400);
+    return c.json<ExchangeResponse>({ token: repo.createSession(user.id, 'api') });
+  });
 
   api.use('*', async (c, next) => {
     const header = c.req.header('authorization') ?? '';

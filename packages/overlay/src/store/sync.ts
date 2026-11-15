@@ -1,6 +1,6 @@
 import type {
   Anchor,
-  ConnectMessage,
+  ExchangeResponse,
   Member,
   MembersResponse,
   MeResponse,
@@ -18,6 +18,8 @@ const POLL_MS = 15_000;
 export interface SyncOptions {
   server: string;
   project: string;
+  /** From `#openparley-code=`: this browser just signed in on the server; traded for a token first. */
+  signInCode?: string;
   page: string;
   /** Groups origins that share threads; defaults to this page's origin. */
   environment?: string;
@@ -47,8 +49,8 @@ export class SyncStore extends BaseStore {
   private all: Thread[] = [];
   private loadSeq = 0;
   private pollTimer: ReturnType<typeof setInterval> | undefined;
-  private stopConnect: (() => void) | undefined;
   private memoryToken: string | null = null;
+  private signInCode: string | undefined;
   private people: Promise<Member[]> | undefined;
 
   constructor(options: SyncOptions) {
@@ -60,6 +62,7 @@ export class SyncStore extends BaseStore {
     this.environment = options.environment ?? location.origin;
     this.revision = options.revision;
     this.tokenKey = `openparley:v1:token:${this.server}`;
+    this.signInCode = options.signInCode;
     document.addEventListener('visibilitychange', this.onVisible);
     window.addEventListener('focus', this.onVisible);
     this.pollTimer = setInterval(() => {
@@ -75,28 +78,13 @@ export class SyncStore extends BaseStore {
     if (this.state.status === 'ready') void this.load();
   }
 
-  /** Opens the server's sign-in window; resolves once a token has been received. */
-  signIn(): Promise<void> {
-    this.stopConnect?.();
-    const url = `${this.server}/connect?project=${encodeURIComponent(this.project)}&origin=${encodeURIComponent(location.origin)}`;
-    const popup = window.open(url, 'openparley-connect', 'width=440,height=620');
-    if (!popup) return Promise.reject(new Error('Your browser blocked the sign-in window. Allow pop-ups for this site and try again.'));
-    const serverOrigin = new URL(this.server).origin;
-    return new Promise((resolve) => {
-      const onMessage = (event: MessageEvent) => {
-        const data = event.data as Partial<ConnectMessage> | null;
-        if (event.origin !== serverOrigin || data?.type !== 'openparley:connect' || typeof data.token !== 'string') return;
-        cleanup();
-        this.setToken(data.token);
-        void this.start().then(resolve);
-      };
-      const cleanup = () => {
-        window.removeEventListener('message', onMessage);
-        this.stopConnect = undefined;
-      };
-      this.stopConnect = cleanup;
-      window.addEventListener('message', onMessage);
-    });
+  /**
+   * Goes to the server to sign in; it sends the browser back to this exact page (thread links included)
+   * with a code for this origin. A page instead of a popup: no blocked windows, works the same on phones.
+   */
+  signIn(): void {
+    const query = new URLSearchParams({ project: this.project, origin: location.origin, return: location.href });
+    location.assign(`${this.server}/connect?${query}`);
   }
 
   async signOut(): Promise<void> {
@@ -171,7 +159,6 @@ export class SyncStore extends BaseStore {
 
   destroy(): void {
     clearInterval(this.pollTimer);
-    this.stopConnect?.();
     document.removeEventListener('visibilitychange', this.onVisible);
     window.removeEventListener('focus', this.onVisible);
   }
@@ -181,6 +168,16 @@ export class SyncStore extends BaseStore {
   };
 
   private async start(): Promise<void> {
+    const code = this.signInCode;
+    this.signInCode = undefined;
+    if (code) {
+      try {
+        this.setToken((await this.request<ExchangeResponse>('POST', '/api/auth/exchange', { code })).token);
+      } catch (error) {
+        this.setState({ status: 'signed-out', user: null, error: messageOf(error) });
+        return;
+      }
+    }
     if (!this.getToken()) {
       this.setState({ status: 'signed-out', user: null });
       return;

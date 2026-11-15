@@ -6,9 +6,9 @@
 │ <script src=".../openparley.js"> │             │ apps/sync  (Bun, Hono, SQLite)   │
 │                                  │  JSON API   │                                  │
 │  overlay (Preact, shadow root)   │────────────▶│  /api/*     bearer token, CORS   │
-│   ├─ LocalStore  (localStorage)  │             │  /connect   sign-in popup        │
+│   ├─ LocalStore  (localStorage)  │             │  /connect   signing in on a site │
 │   └─ SyncStore   (fetch + poll)  │◀── token ───│  /admin     projects, members    │
-│                                  │ postMessage │  /openparley.js  serves overlay  │
+│                                  │  #…-code    │  /openparley.js  serves overlay  │
 └──────────────────────────────────┘             └──────────────────────────────────┘
        ▲ share links (#parley=…)
 ```
@@ -87,14 +87,16 @@ The hash never reaches any server. Team-mode links are just `#parley=t.<threadId
 
 **Sign-in handshake:**
 
-1. The overlay opens `GET /connect?project=KEY&origin=<page origin>` in a popup.
-2. The server rejects unknown projects and anything that isn't a canonical http(s) origin.
-3. Without a server session cookie, the popup shows `/login` and then returns to `/connect`.
-3a. If the origin isn't on the project's list (exact origins, or subdomain wildcards like `https://*.preview.example.com`: any depth below the base, same scheme and port, never the base itself; matching in `origins.ts`), a member gets "ask an admin", and an admin gets **Add this site?**: one `POST /connect/allow` (CSRF-checked, admins only, exact origin, never a wildcard) adds it and continues to step 4. The list is the security boundary: without it, any page could copy the public project key and collect teammates' tokens through the popup.
-4. The server creates an API session and renders a page that calls `window.opener.postMessage({type:'openparley:connect', token}, origin)` with the exact allowed origin as `targetOrigin`, then closes.
-5. The overlay accepts the message only if `event.origin` is the server's origin, and stores the token under `openparley:v1:token:<server>`.
+1. **Sign in** sends the page to `GET /connect?project=KEY&origin=<page origin>&return=<this page's URL>`. A redirect, not a popup: nothing to block, the same on phones, and the way back keeps the page's hash. A thread link the overlay already took out of the URL is remembered in `sessionStorage` (`openparley:v1:open`) for the round trip.
+2. The server rejects unknown projects, anything that isn't a canonical http(s) origin, and a `return` on any other origin.
+3. Without a server session cookie it shows `/login` (or the trusted front door's sign-in) and then returns to `/connect`.
+3a. If the origin isn't on the project's list (exact origins, or subdomain wildcards like `https://*.preview.example.com`: any depth below the base, same scheme and port, never the base itself; matching in `origins.ts`), an admin gets **Add this site?**: one `POST /connect/allow` (CSRF-checked, admins only, exact origin, never a wildcard) adds it and continues to step 4. A member gets **Ask an admin to add it** (`POST /connect/request`): a `site_requests` row, an email to the admins (when the server sends email), and a list on the admin page where an admin adds or dismisses it; the member gets an email with a sign-in link when it's added. The list is the security boundary: without it, any page could copy the public project key and collect teammates' tokens.
+4. The server makes a single-use code for that origin (`signin_codes`, hashed, one minute) and sends the browser back to `return` with `#openparley-code=<code>` added to its hash, through a page with a meta refresh (the page's `form-action 'self'` CSP would block a cross-origin 302 after a sign-in form).
+5. The loader lets the overlay load for that hash (also with `members`); `mount()` takes the code out of the URL before anything else reads it, and `POST /api/auth/exchange` trades it for an API token, stored under `openparley:v1:token:<server>`. The server only accepts the code from the origin it was made for (the browser's `Origin`), and only once.
 
-Because the token is posted to an explicit `targetOrigin`, a page on another origin that opens the popup receives nothing. The popup is first-party, so third-party cookie blocking doesn't affect it.
+Only the allowed origin ever sees a code, and the code is in the hash, so it reaches no server log or `Referer`. `/connect` is first-party, so third-party cookie blocking doesn't affect it.
+
+**Joining.** Accepting an invite (password or GitHub/front door) sends the new teammate straight to the team's site through `/connect`, signed in, with `#openparley`: the first listed non-production site, else production, never a wildcard, and loopback ones only when the server itself runs on loopback (they'd be someone else's computer). The invite email names that site. Without one, the admin page welcomes them. The admin page's "Your sites" links go through `/connect` too, so opening a site signs you in on the way.
 
 **API** (all JSON, `Authorization: Bearer <token>`):
 
@@ -169,9 +171,9 @@ Measured with `bun ee/cloud/scripts/load.ts` on an M-series laptop: 500 provisio
 
 **One MCP URL** (`mcp-broker.tsx`). `https://mcp.<domain>/mcp` works for every workspace. Its protected-resource metadata names `cloud.<domain>` as the authorization server (so the account session is right there). Agents register there (DCR), sign in with their Cloud account, pick a workspace (skipped when there's one; "Create a workspace" comes back to the sign-in), and approve on that workspace's own consent page: Cloud registers itself with the workspace as an OAuth client per agent (named after the agent, PKCE), hands the browser off, and exchanges the workspace's code. The agent gets the workspace's own tokens prefixed with the workspace id (`<id>.opa_…`, `<id>.opr_…`); until it redeems its code (5 minutes) they wait sealed with that code. Cloud keeps no token map: `/mcp`, refresh and revoke strip the prefix and go through the router to the workspace, which checks the token, so a paused workspace's agents stop too. A 401 points the agent back at the shared URL's metadata.
 
-**Renaming** (`/rename/<id>`, owners, from "Your workspaces"). The old address becomes an alias (`tenant_aliases`), never available to anyone else; the owner can rename back. The router serves an alias transparently (script, API, MCP, the sign-in popup): a form posted from the old address passes the workspace's CSRF check because its `Origin` is translated, other origins still fail. Visits to `/` and the admin pages redirect to the new address. Not covered: an agent connected to the old workspace URL (not the shared one) that has to sign in again from scratch gets resource metadata for the new URL; refreshing keeps working.
+**Renaming** (`/rename/<id>`, owners, from "Your workspaces"). The old address becomes an alias (`tenant_aliases`), never available to anyone else; the owner can rename back. The router serves an alias transparently (script, API, MCP, `/connect`): a form posted from the old address passes the workspace's CSRF check because its `Origin` is translated, other origins still fail. Visits to `/` and the admin pages redirect to the new address. Not covered: an agent connected to the old workspace URL (not the shared one) that has to sign in again from scratch gets resource metadata for the new URL; refreshing keeps working.
 
-**Sign-up and billing** (`control-plane.tsx`, `billing.ts`, `polar.ts`, `plans.ts`). Polar is the merchant of record: we use its hosted checkout and customer portal and build no billing UI. Two plans: **Free** (one member plus their agents, unlimited threads, no Polar product) and **Team** ($19/month, no limits, 31-day trial set on the Polar product; `POLAR_PRODUCT_TEAM`, created with `ee/cloud/scripts/create-polar-product.ts`). The trial is offered once per workspace: an upgrade checkout for a workspace that had a subscription sends `allow_trial: false`.
+**Sign-up and billing** (`control-plane.tsx`, `billing.ts`, `polar.ts`, `plans.ts`). Polar is the merchant of record: we use its hosted checkout and customer portal and build no billing UI. Two plans: **Free** (two members plus their agents, unlimited threads, no Polar product) and **Team** ($19/month, no limits, 31-day trial set on the Polar product; `POLAR_PRODUCT_TEAM`, created with `ee/cloud/scripts/create-polar-product.ts`). The trial is offered once per workspace: an upgrade checkout for a workspace that had a subscription sends `allow_trial: false`.
 
 Sign-up starts with signing in (Continue with GitHub, or an emailed link that comes back to `/signup`), because a workspace belongs to a Cloud account. Then one form: "Company or project name", the address following the name (shown as a line; Change opens the field; a taken one gets `-2` instead of an error; `/signup/address?name=` gives the preview) and plan.
 

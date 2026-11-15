@@ -27,19 +27,18 @@ async function teamPage(context: BrowserContext): Promise<Page> {
   return page;
 }
 
+/** Sign in goes to the server and back to this page; already signed in there, it comes straight back. */
 async function signIn(page: Page, credentials?: { email: string; password: string }) {
-  const popupPromise = page.waitForEvent('popup');
   await page.getByRole('button', { name: 'Sign in' }).click();
-  const popup = await popupPromise;
   if (credentials) {
-    await popup.getByLabel('Email').fill(credentials.email);
-    await popup.getByLabel('Password').fill(credentials.password);
-    await popup.getByRole('button', { name: 'Sign in' }).click();
+    await expect(page).toHaveURL(new RegExp(`^${SYNC_URL}/login`));
+    await page.getByLabel('Email').fill(credentials.email);
+    await page.getByLabel('Password').fill(credentials.password);
+    await page.getByRole('button', { name: 'Sign in' }).click();
   }
-  // Already-signed-in users get a popup that closes almost instantly, possibly before a
-  // 'close' listener could be attached, so poll the state instead of waiting for the event.
-  await expect.poll(() => popup.isClosed(), { timeout: 10_000 }).toBe(true);
   await expect(page.getByRole('toolbar', { name: 'OpenParley' }).getByRole('button', { name: 'Comment' })).toBeVisible();
+  // The code it came back with is gone from the address bar.
+  expect(page.url()).not.toContain('openparley-code');
 }
 
 test('teammates see and answer each other’s threads', async ({ browser }) => {
@@ -56,7 +55,7 @@ test('teammates see and answer each other’s threads', async ({ browser }) => {
   const ownerCard = owner.getByRole('dialog', { name: 'Thread' });
   await expect(ownerCard.getByText('Olivia', { exact: true })).toBeVisible();
 
-  // A new teammate accepts the invite; being signed in on the server makes the popup close by itself.
+  // A new teammate accepts the invite and lands on the team's site; being signed in on the server, Sign in comes straight back.
   const memberContext = await browser.newContext();
   const invite = await memberContext.newPage();
   await invite.goto(inviteLink);
@@ -64,10 +63,7 @@ test('teammates see and answer each other’s threads', async ({ browser }) => {
   await invite.getByLabel('Email').fill(`max+${Date.now()}@example.com`);
   await invite.getByLabel('Password').fill('another long password');
   await invite.getByRole('button', { name: 'Create account' }).click();
-  await expect(invite).toHaveURL(`${SYNC_URL}/admin?welcome=1`);
-  await expect(invite.getByText('Welcome, Max.')).toBeVisible();
-  // The welcome lists the team's sites; following one switches OpenParley on there.
-  await expect(invite.getByRole('link', { name: 'Open', exact: true }).first()).toHaveAttribute('href', `${SITE_URL}/#openparley`);
+  await expect(invite).toHaveURL(`${SITE_URL}/`);
 
   const member = await teamPage(memberContext);
   await signIn(member);
@@ -310,15 +306,13 @@ test('an admin adds a new site from the sign-in window in one click', async ({ b
   const page = await context.newPage();
   await page.goto(`${other}/team.html?project=${project}`);
   await page.getByRole('button', { name: /^Show threads/ }).click();
-  const popupPromise = page.waitForEvent('popup');
   await page.getByRole('button', { name: 'Sign in' }).click();
-  const popup = await popupPromise;
-  await popup.getByLabel('Email').fill('olivia@example.com');
-  await popup.getByLabel('Password').fill('correct horse battery');
-  await popup.getByRole('button', { name: 'Sign in' }).click();
-  await expect(popup.getByRole('heading', { name: 'Add this site?' })).toBeVisible();
-  await popup.getByRole('button', { name: `Add ${other}` }).click();
-  await expect.poll(() => popup.isClosed(), { timeout: 10_000 }).toBe(true);
+  await page.getByLabel('Email').fill('olivia@example.com');
+  await page.getByLabel('Password').fill('correct horse battery');
+  await page.getByRole('button', { name: 'Sign in' }).click();
+  await expect(page.getByRole('heading', { name: 'Add this site?' })).toBeVisible();
+  await page.getByRole('button', { name: `Add ${other}` }).click();
+  await expect(page).toHaveURL(`${other}/team.html?project=${project}`);
   await expect(page.getByRole('toolbar', { name: 'OpenParley' }).getByRole('button', { name: 'Comment' })).toBeVisible();
   await context.close();
 });

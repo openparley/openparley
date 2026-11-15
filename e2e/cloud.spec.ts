@@ -36,10 +36,9 @@ test('a provisioned cloud workspace works end to end, and can be paused', async 
   const site = await context.newPage();
   await site.goto(`${SITE_URL}/team.html?project=${project}&server=${encodeURIComponent(workspace)}`);
   await site.getByRole('button', { name: /^Show threads/ }).click();
-  const popupPromise = site.waitForEvent('popup');
+  // Signed in to the workspace already, so Sign in comes straight back.
   await site.getByRole('button', { name: 'Sign in' }).click();
-  const popup = await popupPromise;
-  await expect.poll(() => popup.isClosed(), { timeout: 10_000 }).toBe(true);
+  await expect(site.getByRole('toolbar', { name: 'OpenParley' }).getByRole('button', { name: 'Comment' })).toBeVisible();
   await site.keyboard.press('c');
   await site.locator('#cta').click();
   await site.getByRole('dialog', { name: 'New thread' }).getByRole('textbox').fill('Hosted on Cloud');
@@ -94,11 +93,9 @@ test('self-serve sign-up: sign in, checkout, open; a revoked subscription drops 
   const [subscription] = await (await request.get(`${FAKE_POLAR_URL}/test/subscriptions?email=${encodeURIComponent(email)}`)).json();
   await request.post(`${FAKE_POLAR_URL}/test/subscriptions/${subscription.id}`, { data: { status: 'canceled' } });
   await expect(async () => {
-    await page.goto(`${workspace}/admin`);
-    await expect(page.getByText('This workspace is for one person.')).toBeVisible({ timeout: 1000 });
+    await page.goto(`${control}/workspaces/${slug}`);
+    await expect(page.getByRole('heading', { name: 'Globex Corp is on the free plan' })).toBeVisible({ timeout: 1000 });
   }).toPass({ timeout: 15_000 });
-  await page.getByRole('link', { name: 'Upgrade to invite your team' }).click();
-  await expect(page.getByRole('heading', { name: 'Globex Corp is on the free plan' })).toBeVisible();
   await expect(page.getByText('Team subscription has ended')).toBeVisible();
   await page.getByRole('button', { name: /^Email an upgrade link to m•••@acme\.test$/ }).click();
   await expect(page.getByRole('status')).toContainText('emailed a link');
@@ -115,7 +112,7 @@ test('self-serve sign-up: sign in, checkout, open; a revoked subscription drops 
   await expect(page.getByRole('heading', { name: 'Projects', exact: true })).toBeVisible();
 });
 
-test('free plan: one person; inviting someone means upgrading to Team, with a trial', async ({ browser }) => {
+test('free plan: you and one teammate; a third means upgrading to Team, with a trial', async ({ browser }) => {
   const control = `http://cloud.localhost:${CLOUD_PORT}`;
   const slug = `initech${Date.now().toString(36)}`;
   const workspace = `http://${slug}.localhost:${CLOUD_PORT}`;
@@ -132,10 +129,12 @@ test('free plan: one person; inviting someone means upgrading to Team, with a tr
   // Free exists right away; we're its owner, and its first project is waiting.
   await expect(page).toHaveURL(`${workspace}/admin`);
   await expect(page.getByLabel('Name', { exact: true }).first()).toHaveValue('Initech');
-  // Free is for one person: instead of an invite form, the way to upgrade.
-  await expect(page.getByText('This workspace is for one person.')).toBeVisible();
+  // Free has room for one teammate; after that, the invite form gives way to the upgrade.
+  await page.getByRole('button', { name: 'Invite', exact: true }).click();
+  await expect(page.getByText('Invite link created.')).toBeVisible();
+  await expect(page.getByText('All 2 seats are in use, counting pending invites.')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Invite', exact: true })).toHaveCount(0);
-  await page.getByRole('link', { name: 'Upgrade to invite your team' }).click();
+  await page.getByRole('link', { name: 'Add more seats' }).click();
   await expect(page.getByRole('heading', { name: 'Initech is on the free plan' })).toBeVisible();
   await expect(page.getByText('free for 31 days, then $19/month')).toBeVisible();
   await page.getByRole('button', { name: /^Email an upgrade link/ }).click();

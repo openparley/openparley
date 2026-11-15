@@ -120,8 +120,8 @@
         <p>
           On the admin page, enter a teammate's email under <strong>Members</strong> and press <strong>Invite</strong>. They get an email with a link
           (it works once, for 7 days); without an address, or on a server that doesn't send email, you get the link to send yourself. After they
-          create their account, the admin page shows a link to each of your sites that switches OpenParley on in their browser, also on
-          production sites.
+          join, they land on your site signed in, with OpenParley open (also on production sites), and the admin page links every site the
+          same way. On a site that isn't listed yet, members can ask the admins to add it.
         </p>
         <p>Members can comment, reply and resolve. Admins also manage projects, sites and members.</p>
         <p>
@@ -151,15 +151,15 @@ docker logs &lt;container&gt;                        # the setup link</code></pr
           <li>
             You start with a project (add more for other sites or apps). List your production site under <strong>Production sites</strong>, and the other places where teammates sign in
             under <strong>Other sites</strong>, for example <code>https://staging.example.com</code>, or a wildcard such as
-            <code>https://*.preview.example.com</code> for all subdomains. An admin can also add a site in one click from the sign-in window
-            the first time they sign in there.
+            <code>https://*.preview.example.com</code> for all subdomains. An admin can also add a site in one click the first time they sign in
+            there, and members on a site that isn't listed can ask the admins to add it.
           </li>
           <li>Copy the project's script tag into your site's page head, the same tag for every environment.</li>
-          <li>Invite your team (PMs, designers, QA): by email, or copy the invite link. After accepting, they get a link to each site that switches OpenParley on for them.</li>
+          <li>Invite your team (PMs, designers, QA): by email, or copy the invite link. After joining they land on your site, signed in, with OpenParley open.</li>
         </ol>
         <p>
-          Outside production, visitors see a <strong>Sign in</strong> button in the overlay. It opens a small window on your server; after
-          signing in, the server sends a session token back to the page, but only if the page's origin is on one of the project's lists. This list is what stops another
+          Outside production, visitors see a <strong>Sign in</strong> button in the overlay. It takes them to your server and back to the same
+          page, signed in, but only if the page's origin is on one of the project's lists. This list is what stops another
           site from copying your script tag and signing in your teammates: keep it to sites you run, and avoid wildcards on shared hosts
           like <code>*.vercel.app</code>, which include other people's sites.
         </p>

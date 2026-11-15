@@ -1,5 +1,5 @@
 /** @jsxImportSource hono/jsx */
-import type { ConnectMessage } from '@openparley/protocol';
+import { SIGN_IN_CODE_PARAM } from '@openparley/protocol';
 import { brandFontsCss } from '@openparley/brand';
 import { Hono, type Context } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
@@ -13,7 +13,7 @@ import type { Mailer } from './mail';
 import type { Notifier } from './notify';
 import { RateLimiter } from './rate-limit';
 import { scriptTag, setupPrompt } from './setup-prompt';
-import { allows, isOrigin, isWildcard } from './origins';
+import { allows, isOrigin, isWildcard, openableSites } from './origins';
 import {
   NOTIFY_LEVELS,
   SESSION_TTL,
@@ -23,6 +23,7 @@ import {
   type NotifyLevel,
   type Project,
   type Repo,
+  type SiteRequest,
   type User,
 } from './repo';
 import { agentNameSchema, emailSchema, handleSchema, nameSchema, parseOrigins, passwordSchema } from './validation';
@@ -66,6 +67,27 @@ export function accountSignIn(config: Config): ((next: string) => string) | null
 
 const withNext = (url: string, next: string) => `${url}${url.includes('?') ? '&' : '?'}${new URLSearchParams({ next })}`;
 
+/** `/connect` for a project's site; `back` is the page to return to, on that site. */
+export const connectUrl = (projectId: string, origin: string, back: string) => `/connect?${new URLSearchParams({ project: projectId, origin, return: back })}`;
+
+/** Where `/connect` sends the browser back: a URL on `origin`, else that origin's front page. Null if it's on another origin. */
+function returnUrl(value: string | undefined, origin: string): string | null {
+  try {
+    const url = new URL(value || `${origin}/`);
+    return url.origin === origin ? url.href : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Adds the sign-in code to the URL's hash, next to whatever was there (`#parley=t.<id>`, `#openparley`). */
+function withSignInCode(back: string, code: string): string {
+  const url = new URL(back);
+  const rest = url.hash.replace(/^#/, '');
+  url.hash = `${rest ? `${rest}&` : ''}${SIGN_IN_CODE_PARAM}=${code}`;
+  return url.href;
+}
+
 export function webRoutes({ repo, config, setupToken, clientIp, authorize, mailer = null, notifier, verifiedOwnerEmail = null }: WebOptions): Hono<Env> {
   const web = new Hono<Env>();
   const limiter = new RateLimiter(10, 15 * 60 * 1000);
@@ -77,6 +99,19 @@ export function webRoutes({ repo, config, setupToken, clientIp, authorize, maile
   const confirmMail = new RateLimiter(3, 60 * 60 * 1000);
   /** A password, or a confirmed email the front door's emailed link can match. */
   const canSignInWithoutGithub = (user: User) => !!user.passwordHash || (!!account && user.emailVerified);
+  /** The site a new teammate should land on, if there is one they can open. */
+  const landingSite = () => {
+    for (const project of repo.listProjects()) {
+      const [origin] = openableSites(project, config.publicUrl);
+      if (origin) return { project, origin };
+    }
+    return null;
+  };
+  /** Just joined: straight onto the site, signed in, with OpenParley open. Without one, the admin page says hello. */
+  const welcomeUrl = () => {
+    const site = landingSite();
+    return site ? connectUrl(site.project.id, site.origin, `${site.origin}/#openparley`) : '/admin?welcome=1';
+  };
 
   web.use('*', csrf({ origin: new URL(config.publicUrl).origin }));
   web.use('*', async (c, next) => {
@@ -218,7 +253,7 @@ export function webRoutes({ repo, config, setupToken, clientIp, authorize, maile
       });
       if (joined) {
         signIn(c, joined);
-        return c.redirect('/admin?welcome=1');
+        return c.redirect(welcomeUrl());
       }
     }
     const who = identity.githubLogin ? `GitHub account ${identity.githubLogin}` : (identity.email ?? 'that account');
@@ -325,9 +360,10 @@ export function webRoutes({ repo, config, setupToken, clientIp, authorize, maile
     return c.redirect('/login');
   });
 
-  // --- overlay sign-in popup ---------------------------------------------
+  // --- signing in on a site --------------------------------------------------
+  // The overlay sends the browser here; it goes back to the page with a single-use code for that origin.
 
-  const connectUrl = (projectId: string, origin: string) => `/connect?${new URLSearchParams({ project: projectId, origin })}`;
+  const siteRequests = new RateLimiter(10, 60 * 60 * 1000);
 
   web.get('/connect', (c) => {
     const projectId = c.req.query('project') ?? '';
@@ -336,40 +372,16 @@ export function webRoutes({ repo, config, setupToken, clientIp, authorize, maile
     if (!project) {
       return c.html(<Message title="Unknown project">This site is configured with a project key that doesn't exist on this server.</Message>, 404);
     }
-    if (!isOrigin(origin)) return c.html(<Message title="Unknown site">This sign-in link doesn't say which site it's for.</Message>, 400);
+    const back = isOrigin(origin) ? returnUrl(c.req.query('return'), origin) : null;
+    if (!back) return c.html(<Message title="Unknown site">This sign-in link doesn't say which site it's for.</Message>, 400);
     const user = c.get('user');
-    if (!user) return c.redirect(`/login?next=${encodeURIComponent(connectUrl(project.id, origin))}`);
+    if (!user) return c.redirect(`/login?next=${encodeURIComponent(connectUrl(project.id, origin, back))}`);
     if (!allows(project.origins, origin)) {
       // Only an admin can widen the list, and only deliberately: never for members, never by default.
-      if (user.role === 'member') {
-        return c.html(
-          <Message title="Site not allowed">
-            <code>{origin}</code> isn't one of the sites of <strong>{project.name}</strong>. Ask an admin of this workspace to add it.
-          </Message>,
-          403,
-        );
-      }
-      return c.html(<AllowOriginPage project={project} origin={origin} />, 403);
+      if (user.role === 'member') return c.html(<SiteNotAllowedPage project={project} origin={origin} back={back} />, 403);
+      return c.html(<AllowOriginPage project={project} origin={origin} back={back} />, 403);
     }
-
-    const message: ConnectMessage = { type: 'openparley:connect', token: repo.createSession(user.id, 'api') };
-    const script = `(() => {
-      const message = ${scriptJson(message)};
-      if (window.opener) {
-        window.opener.postMessage(message, ${scriptJson(origin)});
-        window.close();
-      }
-      document.getElementById('status').textContent = 'You are signed in. You can close this window.';
-    })();`;
-    return c.html(
-      <Page title="Signing in">
-        <h1>Signing in…</h1>
-        <p id="status">
-          Connecting {user.name} to <code>{origin}</code>.
-        </p>
-        <script nonce={c.get('nonce')} dangerouslySetInnerHTML={{ __html: script }} />
-      </Page>,
-    );
+    return continueToSite(c, withSignInCode(back, repo.createSignInCode(user.id, origin)), origin);
   });
 
   web.post('/connect/allow', async (c) => {
@@ -377,11 +389,75 @@ export function webRoutes({ repo, config, setupToken, clientIp, authorize, maile
     const project = repo.findProject(String(form.project ?? ''));
     const origin = String(form.origin ?? '');
     const user = c.get('user');
-    if (!project || !isOrigin(origin)) return c.html(<Message title="Unknown site">This request doesn't name a project and a site.</Message>, 400);
-    if (!user) return c.redirect(`/login?next=${encodeURIComponent(connectUrl(project.id, origin))}`);
+    const back = isOrigin(origin) ? returnUrl(String(form.return ?? ''), origin) : null;
+    if (!project || !back) return c.html(<Message title="Unknown site">This request doesn't name a project and a site.</Message>, 400);
+    if (!user) return c.redirect(`/login?next=${encodeURIComponent(connectUrl(project.id, origin, back))}`);
     if (user.role === 'member') return c.html(<Message title="Admins only">Ask an admin of this workspace to add the site.</Message>, 403);
     if (!allows(project.origins, origin)) repo.updateProject(project.id, project.name, [...project.origins, origin]);
-    return c.redirect(connectUrl(project.id, origin), 303);
+    repo.takeSiteRequest(project.id, origin);
+    return c.redirect(connectUrl(project.id, origin, back), 303);
+  });
+
+  // A member on a site that isn't listed asks the admins, instead of having to pass the address on themselves.
+  web.post('/connect/request', async (c) => {
+    const form = await c.req.parseBody();
+    const project = repo.findProject(String(form.project ?? ''));
+    const origin = String(form.origin ?? '');
+    const user = c.get('user');
+    if (!project || !isOrigin(origin)) return c.html(<Message title="Unknown site">This request doesn't name a project and a site.</Message>, 400);
+    if (!user) return c.redirect('/login');
+    if (allows(project.origins, origin)) return c.redirect(connectUrl(project.id, origin, returnUrl(String(form.return ?? ''), origin) ?? `${origin}/`), 303);
+    if (siteRequests.blocked(user.id)) return c.html(<Message title="Too many requests">Try again in an hour, or ask an admin directly.</Message>, 429);
+    siteRequests.fail(user.id);
+    if (repo.requestSite(project.id, origin, user.id) && mailer) {
+      const admins = repo.listActiveUsers().filter((u) => u.role !== 'member' && u.id !== user.id);
+      const sent = await Promise.allSettled(
+        admins.map((admin) =>
+          mailer.send({
+            to: admin.email,
+            replyTo: user.email,
+            subject: `${user.name} asked to use OpenParley on ${new URL(origin).host}`,
+            text: [
+              `${user.name} wants to comment on ${origin} with OpenParley, as a site of ${project.name}.`,
+              '',
+              `Add it (or dismiss the request) on the admin page: ${config.publicUrl}/admin#site-requests`,
+              '',
+              'Only add sites you run: every site on the list can sign in anyone in your workspace who opens it.',
+            ].join('\n'),
+          }),
+        ),
+      );
+      for (const result of sent) if (result.status === 'rejected') console.error('Sending a site request failed:', result.reason);
+    }
+    return c.html(
+      <Message title="Asked">
+        We've asked the admins of this workspace to add <code>{origin}</code>. You'll get an email when they do{mailer ? '' : ' (if this server sends email)'}; then sign in on the site again.
+      </Message>,
+    );
+  });
+
+  web.post('/admin/site-requests', async (c) => {
+    const denied = requireAdmin(c);
+    if (denied) return denied;
+    const form = await c.req.parseBody();
+    const project = repo.findProject(String(form.project ?? ''));
+    const origin = String(form.origin ?? '');
+    if (!project || !isOrigin(origin)) return c.redirect('/admin');
+    const asker = repo.takeSiteRequest(project.id, origin);
+    if (form.action === 'add') {
+      if (!allows(project.origins, origin)) repo.updateProject(project.id, project.name, [...project.origins, origin]);
+      if (asker && mailer) {
+        const link = `${config.publicUrl}${connectUrl(project.id, origin, `${origin}/#openparley`)}`;
+        await mailer
+          .send({
+            to: asker.email,
+            subject: `You can use OpenParley on ${new URL(origin).host} now`,
+            text: [`${c.get('user')!.name} added ${origin} to ${project.name}. Open it with OpenParley switched on:`, link].join('\n'),
+          })
+          .catch((error) => console.error('Sending a site approval failed:', error));
+      }
+    }
+    return c.redirect('/admin');
   });
 
   // --- invites -----------------------------------------------------------
@@ -420,7 +496,7 @@ export function webRoutes({ repo, config, setupToken, clientIp, authorize, maile
     const user = repo.acceptInvite(token, account);
     if (!user) return c.html(<Message title="Invite expired">This invite link is invalid, already used, or expired. Ask for a new one.</Message>, 404);
     signIn(c, user);
-    return c.redirect('/admin?welcome=1');
+    return c.redirect(welcomeUrl());
   });
 
   async function parseAccount(form: Record<string, unknown>) {
@@ -461,6 +537,7 @@ export function webRoutes({ repo, config, setupToken, clientIp, authorize, maile
         limitsUrl={config.limitsUrl}
         threadsCreated={repo.threadsCreated()}
         agents={repo.listAgentTokens(c.get('user')!.id)}
+        siteRequests={c.get('user')!.role === 'member' ? [] : repo.listSiteRequests()}
         notifications={{
           settings: repo.notificationSettings(c.get('user')!.id),
           channels: (notifier?.channels ?? []).map((channel) => ({ id: channel.id, label: channel.label, defaultOn: channel.defaultOn, address: channel.address(c.get('user')!) })),
@@ -591,7 +668,7 @@ export function webRoutes({ repo, config, setupToken, clientIp, authorize, maile
     if (inviteMail.blocked(inviter.id)) return renderAdmin(c, { invite: link, to: email.data, mail: 'failed' });
     inviteMail.fail(inviter.id);
     try {
-      await mailer.send(inviteEmail({ to: email.data, inviter, link, projects: repo.listProjects() }));
+      await mailer.send(inviteEmail({ to: email.data, inviter, link, projects: repo.listProjects(), site: landingSite()?.origin ?? null }));
       return renderAdmin(c, { invite: link, to: email.data, mail: 'sent' });
     } catch (error) {
       console.error('Sending an invite failed:', error);
@@ -691,11 +768,6 @@ function safeNext(next: string | undefined): string {
   return next && next.startsWith('/') && !next.startsWith('//') && !next.startsWith('/\\') ? next : '/admin';
 }
 
-function scriptJson(value: unknown): string {
-  // Prevents a value containing "</script>" from ending the inline script early.
-  return JSON.stringify(value).replace(/</g, '\\u003c');
-}
-
 // --- views -----------------------------------------------------------------
 
 const STYLE = `${brandFontsCss()}
@@ -730,7 +802,7 @@ const COPY_SCRIPT = `document.addEventListener('click', (event) => {
 });`;
 
 /** `aside` sits in the header next to the logo (e.g. the signed-in user and Sign out). */
-export function Page({ title, aside, children }: { title: string; aside?: Child; children: Child }) {
+export function Page({ title, aside, head, children }: { title: string; aside?: Child; head?: Child; children: Child }) {
   return (
     <html lang="en">
       <head>
@@ -741,6 +813,7 @@ export function Page({ title, aside, children }: { title: string; aside?: Child;
         <link rel="icon" href="/brand/favicon.svg" type="image/svg+xml" />
         <link rel="apple-touch-icon" href="/brand/apple-touch-icon.png" />
         <style dangerouslySetInnerHTML={{ __html: STYLE }} />
+        {head}
       </head>
       <body>
         <main>
@@ -766,7 +839,7 @@ function Message({ title, children }: { title: string; children: Child }) {
   );
 }
 
-function AllowOriginPage({ project, origin }: { project: Project; origin: string }) {
+function AllowOriginPage({ project, origin, back }: { project: Project; origin: string; back: string }) {
   return (
     <Page title="Add this site?">
       <h1>Add this site?</h1>
@@ -779,10 +852,48 @@ function AllowOriginPage({ project, origin }: { project: Project; origin: string
       <form method="post" action="/connect/allow">
         <input type="hidden" name="project" value={project.id} />
         <input type="hidden" name="origin" value={origin} />
+        <input type="hidden" name="return" value={back} />
         <button type="submit">Add {origin}</button>
       </form>
-      <p class="muted">Not your site? Close this window. You can always edit the list on the <a href="/admin">admin page</a>.</p>
+      <p class="muted">
+        Not your site? <a href={back}>Go back</a>. You can always edit the list on the <a href="/admin">admin page</a>.
+      </p>
     </Page>
+  );
+}
+
+function SiteNotAllowedPage({ project, origin, back }: { project: Project; origin: string; back: string }) {
+  return (
+    <Page title="Site not allowed">
+      <h1>This site isn't on the list yet</h1>
+      <p>
+        <code>{origin}</code> isn't one of the sites of <strong>{project.name}</strong>, so OpenParley can't sign you in there. An admin can add it.
+      </p>
+      <form method="post" action="/connect/request">
+        <input type="hidden" name="project" value={project.id} />
+        <input type="hidden" name="origin" value={origin} />
+        <input type="hidden" name="return" value={back} />
+        <button type="submit">Ask an admin to add it</button>
+      </form>
+      <p class="muted">
+        <a href={back}>Go back</a>
+      </p>
+    </Page>
+  );
+}
+
+/**
+ * Back to the site with a page instead of a 302: browsers apply this page's `form-action 'self'` CSP to
+ * redirects after a form post (sign-in, Add this site), which would block a 302 to another origin.
+ */
+function continueToSite(c: Context<Env>, url: string, origin: string) {
+  return c.html(
+    <Page title="Signing in" head={<meta http-equiv="refresh" content={`0;url=${url}`} />}>
+      <h1>Signing in…</h1>
+      <p>
+        Back to <a href={url}>{new URL(origin).host}</a>.
+      </p>
+    </Page>,
   );
 }
 
@@ -985,27 +1096,35 @@ function SiteFields({ id, project }: { id: string; project?: Project }) {
   );
 }
 
-/** Every site a teammate can open; `#openparley` switches the overlay on for them there. Wildcards can't be linked. */
-function Sites({ projects }: { projects: Project[] }) {
-  const sites = projects.flatMap((project) => project.origins.filter((origin) => !isWildcard(origin)).map((origin) => ({ project, origin })));
+/**
+ * Every site of the workspace, to open signed in with OpenParley on. Loopback sites come last: they only
+ * work on the computer that runs them. Wildcards can't be linked.
+ */
+function Sites({ projects, publicUrl }: { projects: Project[]; publicUrl: string }) {
+  const sites = projects.flatMap((project) => {
+    const openable = openableSites(project, publicUrl);
+    const local = project.origins.filter((origin) => !isWildcard(origin) && !openable.includes(origin));
+    return [...openable.map((origin) => ({ project, origin, local: false })), ...local.map((origin) => ({ project, origin, local: true }))];
+  });
   if (sites.length === 0) return null;
   return (
     <>
       <h2>Your sites</h2>
-      <p class="muted">Open a site to comment on it. The link switches OpenParley on in this browser.</p>
+      <p class="muted">Open a site to comment on it: you're signed in there, with OpenParley on.</p>
       <section>
         <table>
-          {sites.map(({ project, origin }) => (
+          {sites.map(({ project, origin, local }) => (
             <tr>
               <td>
                 {project.name}
                 <br />
-                <span class="muted">{origin}</span>
+                <span class="muted">
+                  {origin}
+                  {local && ' · only on the computer running it'}
+                </span>
               </td>
               <td style="text-align:right">
-                <a href={`${origin}/#openparley`} target="_blank" rel="noopener">
-                  Open
-                </a>
+                <a href={connectUrl(project.id, origin, `${origin}/#openparley`)}>Open</a>
               </td>
             </tr>
           ))}
@@ -1015,7 +1134,7 @@ function Sites({ projects }: { projects: Project[] }) {
   );
 }
 
-function inviteEmail({ to, inviter, link, projects }: { to: string; inviter: User; link: string; projects: Project[] }) {
+function inviteEmail({ to, inviter, link, projects, site }: { to: string; inviter: User; link: string; projects: Project[]; site: string | null }) {
   const names = projects.map((p) => p.name);
   const what = names.length === 0 ? 'your team\'s sites' : names.length === 1 ? names[0] : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
   return {
@@ -1027,10 +1146,12 @@ function inviteEmail({ to, inviter, link, projects }: { to: string; inviter: Use
       '',
       'Point at any element of the live site and start a thread right there. Your team replies in the thread, and coding agents can pick it up, make the change and reply too. No screenshots, no "the second button, no, the other one".',
       '',
-      'Create your account (the link works once, for 7 days):',
+      'Join (the link works once, for 7 days):',
       link,
       '',
-      "After that you'll see a link to each site that switches OpenParley on in your browser.",
+      site
+        ? `Then you're on ${site} with OpenParley open: press C, click anything and write.`
+        : "After that you'll see a link to each site that switches OpenParley on in your browser.",
     ].join('\n'),
   };
 }
@@ -1172,6 +1293,7 @@ function AdminPage(props: {
   limitsUrl: string | null;
   threadsCreated: number;
   agents: AgentToken[];
+  siteRequests: SiteRequest[];
   notifications: NotificationProps;
   flash?: Flash;
   nonce: string;
@@ -1180,7 +1302,7 @@ function AdminPage(props: {
   canDisconnectGithub: boolean;
   mcpUrl: string;
 }) {
-  const { user, projects, members, invites, publicUrl, limits, limitsUrl, threadsCreated, agents, notifications, flash, nonce, canConfirmEmail, external, canDisconnectGithub, mcpUrl } = props;
+  const { user, projects, members, invites, publicUrl, limits, limitsUrl, threadsCreated, agents, siteRequests, notifications, flash, nonce, canConfirmEmail, external, canDisconnectGithub, mcpUrl } = props;
   const admin = user.role !== 'member';
   const seatsFull = limits.members !== null && members.length + invites.length >= limits.members;
   return (
@@ -1236,7 +1358,7 @@ function AdminPage(props: {
           We've sent a link to {flash.confirmation}. Open it to confirm your email; it works for 24 hours.
         </div>
       )}
-      {!user.emailVerified && canConfirmEmail && !(flash && 'confirmation' in flash) && (
+      {!user.emailVerified && canConfirmEmail && external && !(flash && 'confirmation' in flash) && (
         <form method="post" action="/admin/email-confirmation" class="notice">
           <strong>Confirm {user.email}</strong> so you can sign in with GitHub or from your OpenParley account.{' '}
           <button type="submit" class="link">
@@ -1244,7 +1366,40 @@ function AdminPage(props: {
           </button>
         </form>
       )}
-      <Sites projects={projects} />
+      <Sites projects={projects} publicUrl={publicUrl} />
+      {siteRequests.length > 0 && (
+        <>
+          <h2 id="site-requests">Sites teammates asked for</h2>
+          <section>
+            <table>
+              {siteRequests.map((request) => (
+                <tr>
+                  <td>
+                    <code>{request.origin}</code> for {request.project.name}
+                    <br />
+                    <span class="muted">
+                      asked by {request.user.name} · {day(request.createdAt)}
+                    </span>
+                  </td>
+                  <td style="text-align:right">
+                    <form method="post" action="/admin/site-requests" class="row" style="justify-content:flex-end">
+                      <input type="hidden" name="project" value={request.project.id} />
+                      <input type="hidden" name="origin" value={request.origin} />
+                      <button type="submit" name="action" value="add">
+                        Add
+                      </button>
+                      <button type="submit" name="action" value="dismiss" class="secondary">
+                        Dismiss
+                      </button>
+                    </form>
+                  </td>
+                </tr>
+              ))}
+            </table>
+            <p class="muted" style="margin:8px 0 0">Only add sites you run: every site on the list can sign in anyone in this workspace who opens it.</p>
+          </section>
+        </>
+      )}
       {admin && (
         <>
           <h2>
@@ -1264,7 +1419,7 @@ function AdminPage(props: {
           </h2>
           <p class="muted">
             A project is one site or app, with the same script tag in every environment. Sites are origins (scheme + host + port). Admins can
-            also add a site from the sign-in window the first time they use it there. A wildcard on a shared host (<code>*.vercel.app</code>)
+            also add a site in one click the first time they sign in there, and approve sites members ask for. A wildcard on a shared host (<code>*.vercel.app</code>)
             admits other people's sites too.
           </p>
           {projects.map((project) => (

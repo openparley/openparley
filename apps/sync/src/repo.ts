@@ -39,6 +39,13 @@ const projectFromRow = (row: ProjectRow): Project => ({
   createdAt: row.created_at,
 });
 
+export interface SiteRequest {
+  project: Project;
+  origin: string;
+  user: User;
+  createdAt: number;
+}
+
 export interface Invite {
   id: string;
   role: Exclude<Role, 'owner'>;
@@ -145,6 +152,7 @@ export const REFRESH_TOKEN_TTL = 90 * DAY;
  */
 export const REFRESH_REPLAY_TTL = 2 * 60 * 1000;
 export const OAUTH_CODE_TTL = 5 * 60 * 1000;
+export const SIGN_IN_CODE_TTL = 60 * 1000;
 /** Registrations that never led to a sign-in are dropped after this. */
 const UNUSED_CLIENT_TTL = 7 * DAY;
 export const SESSION_TTL = 30 * DAY;
@@ -607,6 +615,58 @@ export class Repo {
   /** Whether any project lists this origin, exactly or through a wildcard. */
   originAllowed(origin: string): boolean {
     return this.listProjects().some((project) => allows(project.origins, origin));
+  }
+
+  // --- signing in on a site ------------------------------------------------
+
+  /** A single-use code that `/connect` hands to `origin`; the overlay there trades it for a token within a minute. */
+  createSignInCode(userId: string, origin: string): string {
+    const code = randomToken();
+    this.db
+      .query('INSERT INTO signin_codes (code_hash, user_id, origin, expires_at) VALUES ($hash, $userId, $origin, $expiresAt)')
+      .run({ hash: hashToken(code), userId, origin, expiresAt: Date.now() + SIGN_IN_CODE_TTL });
+    return code;
+  }
+
+  /** Uses up the code; returns its user only if it was made for `origin` and hasn't expired. */
+  useSignInCode(code: string, origin: string): User | null {
+    const now = Date.now();
+    this.db.query('DELETE FROM signin_codes WHERE expires_at <= $now').run({ now });
+    const row = this.db
+      .query<{ user_id: string; origin: string }, { hash: string }>('DELETE FROM signin_codes WHERE code_hash = $hash RETURNING user_id, origin')
+      .get({ hash: hashToken(code) });
+    return row && row.origin === origin ? this.findActiveUser(row.user_id) : null;
+  }
+
+  // --- sites members asked for ----------------------------------------------
+
+  /** True if this is a new request (not one already waiting). */
+  requestSite(projectId: string, origin: string, userId: string): boolean {
+    const result = this.db
+      .query('INSERT OR IGNORE INTO site_requests (project_id, origin, user_id, created_at) VALUES ($projectId, $origin, $userId, $now)')
+      .run({ projectId, origin, userId, now: Date.now() });
+    return result.changes > 0;
+  }
+
+  /** Requests for sites that still aren't allowed, oldest first. */
+  listSiteRequests(): SiteRequest[] {
+    const projects = new Map(this.listProjects().map((project) => [project.id, project]));
+    return this.db
+      .query<{ project_id: string; origin: string; user_id: string; created_at: number }, []>('SELECT * FROM site_requests ORDER BY created_at')
+      .all()
+      .flatMap((row) => {
+        const project = projects.get(row.project_id);
+        const user = this.findActiveUser(row.user_id);
+        return project && user && !allows(project.origins, row.origin) ? [{ project, origin: row.origin, user, createdAt: row.created_at }] : [];
+      });
+  }
+
+  /** Removes the request; returns who asked, if anyone did. */
+  takeSiteRequest(projectId: string, origin: string): User | null {
+    const row = this.db
+      .query<{ user_id: string }, { projectId: string; origin: string }>('DELETE FROM site_requests WHERE project_id = $projectId AND origin = $origin RETURNING user_id')
+      .get({ projectId, origin });
+    return row ? this.findActiveUser(row.user_id) : null;
   }
 
   // --- invites -----------------------------------------------------------

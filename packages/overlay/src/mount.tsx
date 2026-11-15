@@ -1,3 +1,4 @@
+import { SIGN_IN_CODE_PARAM } from '@openparley/protocol';
 import { render } from 'preact';
 import { injectFont } from './font';
 import { hashRequestsOverlay, whenGateOpens, type Launcher } from './gate';
@@ -90,12 +91,15 @@ function mountNow(options: OverlayOptions): Overlay {
   const requested = hashRequestsOverlay();
   // Saved synchronously: an effect-based save could miss a navigation that follows immediately.
   if (requested) setSessionFlag(ACTIVE_KEY, true);
+  // Taken out before anything else reads the hash, and out of the address bar (and history) right away.
+  const signInCode = takeHashParam(SIGN_IN_CODE_PARAM);
   removeOpenparleyHash();
   const page = pageKey();
   const store = options.project
     ? new SyncStore({
         server: options.server!,
         project: options.project,
+        signInCode: signInCode ?? undefined,
         page,
         environment: options.environment || undefined,
         revision: options.revision || undefined,
@@ -126,6 +130,16 @@ function mountNow(options: OverlayOptions): Overlay {
       removeFont();
     },
   };
+}
+
+/** Removes `name=value` from the hash and returns the value. */
+function takeHashParam(name: string): string | null {
+  const parts = location.hash.replace(/^#/, '').split('&');
+  const found = parts.find((part) => part.startsWith(`${name}=`));
+  if (!found) return null;
+  const rest = parts.filter((part) => part && part !== found);
+  history.replaceState(history.state, '', location.pathname + location.search + (rest.length ? `#${rest.join('&')}` : ''));
+  return decodeURIComponent(found.slice(name.length + 1));
 }
 
 /** `#openparley` has done its job once the overlay is up; keep the address bar clean. */

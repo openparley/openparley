@@ -172,6 +172,21 @@ const MIGRATIONS = [
   `
   ALTER TABLE projects ADD COLUMN production TEXT NOT NULL DEFAULT '[]';
   `,
+  `
+  CREATE TABLE signin_codes (
+    code_hash TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    origin TEXT NOT NULL,
+    expires_at INTEGER NOT NULL
+  );
+  CREATE TABLE site_requests (
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    origin TEXT NOT NULL,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (project_id, origin)
+  );
+  `,
 ];
 
 export function openDatabase(path: string): Database {

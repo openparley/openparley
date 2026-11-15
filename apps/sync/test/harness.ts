@@ -10,6 +10,9 @@ export const SETUP_TOKEN = 'setup-token';
 
 export const anchor: Anchor = { v: 1, selector: '#buy', path: 'body > button:nth-of-type(1)', tag: 'button', text: 'Buy', attrs: { id: 'buy' }, point: [0.5, 0.5] };
 
+/** The sign-in code in a `/connect` page's way back to the site. */
+export const codeIn = (html: string) => /openparley-code=([\w-]+)/.exec(html)?.[1];
+
 export function harness(
   overrides: {
     overlayDir?: string;
@@ -43,13 +46,18 @@ export function harness(
     };
     const post = (path: string, fields: Record<string, string>, headers: Record<string, string> = {}) =>
       request(path, { method: 'POST', body: new URLSearchParams(fields), headers: { 'content-type': 'application/x-www-form-urlencoded', ...headers } });
-    /** Runs the overlay's sign-in popup flow and returns the API token it hands to the site. */
+    /** Runs the overlay's sign-in: `/connect` sends the browser back with a code, which the site trades for a token. */
     const connect = async (project: string, origin = SITE) => {
-      const res = await request(`/connect?project=${project}&origin=${encodeURIComponent(origin)}`);
+      const res = await request(`/connect?${new URLSearchParams({ project, origin, return: `${origin}/` })}`);
       const html = await res.text();
-      const token = /"token":"([^"]+)"/.exec(html)?.[1];
-      if (!token) throw new Error(`No token in connect page (${res.status}): ${html.slice(0, 200)}`);
-      return token;
+      const code = codeIn(html);
+      if (!code) throw new Error(`No sign-in code in connect page (${res.status}): ${html.slice(0, 200)}`);
+      const exchange = await app.request(`${PUBLIC_URL}/api/auth/exchange`, {
+        method: 'POST',
+        headers: { origin, 'content-type': 'application/json' },
+        body: JSON.stringify({ code }),
+      });
+      return ((await exchange.json()) as { token: string }).token;
     };
     return { request, post, connect };
   }

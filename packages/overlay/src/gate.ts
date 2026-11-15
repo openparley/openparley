@@ -12,6 +12,8 @@ export interface GateOptions {
 const ON = /(^#|&)openparley(&|$)/;
 const OFF = /(^#|&)openparley=off(&|$)/;
 const SHARE = /(^#|&)parley=/;
+// Coming back from signing in (`SIGN_IN_CODE_PARAM` in protocol; spelled out so this file stays dependency-free).
+const CODE = /(^#|&)openparley-code=/;
 
 export function normalizeServer(server: string): string {
   return server.replace(/\/+$/, '');
@@ -33,9 +35,9 @@ export function onProduction(entries: readonly string[], origin: string = locati
   });
 }
 
-/** True when the URL asks for the overlay: `#openparley` or a thread share link. */
+/** True when the URL asks for the overlay: `#openparley`, a thread share link, or a sign-in coming back. */
 export function hashRequestsOverlay(hash: string = location.hash): boolean {
-  return !OFF.test(hash) && (ON.test(hash) || SHARE.test(hash));
+  return !OFF.test(hash) && (ON.test(hash) || SHARE.test(hash) || CODE.test(hash));
 }
 
 /**

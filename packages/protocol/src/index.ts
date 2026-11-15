@@ -129,8 +129,17 @@ export interface ErrorResponse {
   error: string;
 }
 
-/** Message the sync server's connect popup posts back to the embedding page. */
-export interface ConnectMessage {
-  type: 'openparley:connect';
+/**
+ * Signing in sends the browser to the server's `/connect`, which sends it back with `#openparley-code=<code>`:
+ * single use, a minute, only for the origin it was made for. The overlay trades it for a token.
+ */
+export const SIGN_IN_CODE_PARAM = 'openparley-code';
+
+/** `POST /api/auth/exchange` */
+export interface ExchangeRequest {
+  code: string;
+}
+
+export interface ExchangeResponse {
   token: string;
 }

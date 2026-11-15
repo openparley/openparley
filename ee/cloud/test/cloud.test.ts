@@ -45,6 +45,16 @@ function browser(cloud: Cloud, slug: string) {
   return { origin, request, post };
 }
 
+/** Signs in on the site the way the overlay does: `/connect` comes back with a code, the site trades it for a token. */
+async function siteToken(cloud: Cloud, b: ReturnType<typeof browser>, slug: string, project: string) {
+  const page = await (await b.request(`/connect?${new URLSearchParams({ project, origin: SITE, return: `${SITE}/` })}`)).text();
+  const code = /openparley-code=([\w-]+)/.exec(page)![1]!;
+  const res = await cloud.fetch(
+    new Request(`https://${slug}.${DOMAIN}/api/auth/exchange`, { method: 'POST', headers: { origin: SITE, 'content-type': 'application/json' }, body: JSON.stringify({ code }) }),
+  );
+  return ((await res.json()) as { token: string }).token;
+}
+
 /** Provisions a workspace, creates its owner through the setup link, a project, and an API token. */
 async function workspace(cloud: Cloud, slug: string, limits: { maxMembers?: number; maxProjects?: number; maxThreads?: number } = {}) {
   const tenant = cloud.provision({ slug, name: slug.toUpperCase(), ...limits }, { email: 'owner@example.com', name: `${slug} owner` });
@@ -55,8 +65,7 @@ async function workspace(cloud: Cloud, slug: string, limits: { maxMembers?: numb
   // The owner starts with a project; it becomes the shop.
   const project = /openparley\.js\?project=([\w-]+)/.exec(await (await b.request('/admin')).text())![1]!;
   await b.post(`/admin/projects/${project}`, { name: 'Shop', origins: SITE });
-  const connect = await (await b.request(`/connect?project=${project}&origin=${encodeURIComponent(SITE)}`)).text();
-  const token = /"token":"([^"]+)"/.exec(connect)![1]!;
+  const token = await siteToken(cloud, b, slug, project);
   const api = (method: string, path: string, body?: unknown, host = slug) =>
     cloud.fetch(
       new Request(`https://${host}.${DOMAIN}/api${path}`, {
@@ -182,7 +191,7 @@ describe('joining a workspace', () => {
     const invite = /\/invite\/([\w-]+)/.exec(await (await acme.b.post('/admin/invites', { role: 'member', email: 'mia@work.test' })).text())![1]!;
     const mia = cloud.accounts.fromEmail('mia@home.test');
     const join = new URL(cloud.handoffUrl(tenant, mia, `/invite/${invite}`));
-    expect((await browser(cloud, 'acme').request(join.pathname + join.search)).headers.get('location')).toBe('/admin?welcome=1');
+    expect((await browser(cloud, 'acme').request(join.pathname + join.search)).headers.get('location')).toStartWith('/connect?');
     expect(cloud.workspaceRepo(tenant).findActiveUserByEmail('mia@home.test')).toMatchObject({ role: 'member', emailVerified: true });
 
     const again = new URL(cloud.handoffUrl(tenant, mia));
@@ -226,9 +235,8 @@ describe('lifecycle', () => {
     const mia = browser(cloud, 'acme');
     // Joining is signing in with a Cloud account, with the invite as where to go.
     const join = new URL(cloud.handoffUrl(cloud.control.find('acme')!, cloud.accounts.fromEmail('mia@example.com'), `/invite/${invite}`));
-    expect((await mia.request(join.pathname + join.search)).headers.get('location')).toBe('/admin?welcome=1');
-    const connect = await (await mia.request(`/connect?project=${acme.project}&origin=${encodeURIComponent(SITE)}`)).text();
-    const token = /"token":"([^"]+)"/.exec(connect)![1]!;
+    expect((await mia.request(join.pathname + join.search)).headers.get('location')).toStartWith('/connect?');
+    const token = await siteToken(cloud, mia, 'acme', acme.project);
     const { thread } = (await (await acme.api('POST', '/threads', { project: acme.project, page: '/', anchor, body: 'Hi' })).json()) as { thread: Thread };
     await cloud.fetch(
       new Request(`https://acme.${DOMAIN}/api/threads/${thread.id}/comments`, {

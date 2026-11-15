@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import type { Mail } from '../src/mail';
-import { PUBLIC_URL, SETUP_TOKEN, SITE, harness } from './harness';
+import { PUBLIC_URL, SETUP_TOKEN, SITE, codeIn, harness } from './harness';
 
 describe('first-run setup', () => {
   test('requires the setup token and only works once', async () => {
@@ -63,54 +63,118 @@ describe('sign in', () => {
   });
 });
 
-describe('connect popup', () => {
-  test('only hands out tokens to origins registered on the project', async () => {
+describe('signing in on a site', () => {
+  const connect = (project: string, origin: string, back = `${origin}/`) => `/connect?${new URLSearchParams({ project, origin, return: back })}`;
+  const exchange = (app: ReturnType<typeof harness>['app'], code: string, origin: string) =>
+    app.request(`${PUBLIC_URL}/api/auth/exchange`, { method: 'POST', headers: { origin, 'content-type': 'application/json' }, body: JSON.stringify({ code }) });
+
+  test('only signs in on origins registered on the project, and only back to that origin', async () => {
     const { owner } = harness();
     const { b, project } = await owner();
-    expect((await b.request(`/connect?project=nope&origin=${SITE}`)).status).toBe(404);
-    const denied = await b.request(`/connect?project=${project.id}&origin=${encodeURIComponent('https://evil.test')}`);
+    expect((await b.request(connect('nope', SITE))).status).toBe(404);
+    const denied = await b.request(connect(project.id, 'https://evil.test'));
     expect(denied.status).toBe(403);
-    expect(await denied.text()).not.toContain('"token"');
+    expect(codeIn(await denied.text())).toBeUndefined();
     for (const bad of ['', 'null', 'https://*.evil.test', 'https://evil.test/path']) {
       expect((await b.request(`/connect?project=${project.id}&origin=${encodeURIComponent(bad)}`)).status).toBe(400);
     }
+    // The way back must be on the site that asked.
+    expect((await b.request(connect(project.id, SITE, 'https://evil.test/'))).status).toBe(400);
   });
 
-  test('an admin adds a new site in one click; the token follows only after that', async () => {
+  test('goes back to the exact page, thread link included, with a code only that site can use, once', async () => {
+    const { owner, app } = harness();
+    const { b, project } = await owner();
+    const res = await b.request(connect(project.id, SITE, `${SITE}/pricing?tab=2#parley=t.abc`));
+    expect(res.headers.get('x-frame-options')).toBe('DENY');
+    expect(res.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
+    const html = await res.text();
+    expect(html).toContain(`content="0;url=${SITE}/pricing?tab=2#parley=t.abc&amp;openparley-code=`);
+    const code = codeIn(html)!;
+
+    expect((await exchange(app, code, 'https://evil.test')).status).toBe(400);
+    // Tried from the wrong origin, the code is spent: a stolen code is only good for one guess.
+    expect((await exchange(app, code, SITE)).status).toBe(400);
+    const fresh = codeIn(await (await b.request(connect(project.id, SITE))).text())!;
+    const ok = await exchange(app, fresh, SITE);
+    expect(ok.status).toBe(200);
+    const { token } = (await ok.json()) as { token: string };
+    expect((await app.request(`${PUBLIC_URL}/api/me`, { headers: { authorization: `Bearer ${token}`, origin: SITE } })).status).toBe(200);
+    expect((await exchange(app, fresh, SITE)).status).toBe(400);
+  });
+
+  test('codes expire after a minute', async () => {
+    const { owner, app } = harness();
+    const { b, project } = await owner();
+    const code = codeIn(await (await b.request(connect(project.id, SITE))).text())!;
+    const realNow = Date.now;
+    Date.now = () => realNow() + 61_000;
+    try {
+      expect((await exchange(app, code, SITE)).status).toBe(400);
+    } finally {
+      Date.now = realNow;
+    }
+  });
+
+  test('an admin adds a new site in one click and is signed in there', async () => {
     const { owner, repo } = harness();
     const { b, project } = await owner();
     const preview = 'http://localhost:5173';
-    const ask = await b.request(`/connect?project=${project.id}&origin=${encodeURIComponent(preview)}`);
+    const ask = await b.request(connect(project.id, preview));
     const html = await ask.text();
     expect(html).toContain('Add this site?');
     expect(html).toContain('Only add sites you run');
-    expect(html).not.toContain('"token"');
+    expect(codeIn(html)).toBeUndefined();
     expect(repo.findProject(project.id)!.origins).toEqual([SITE]);
 
-    const add = await b.post('/connect/allow', { project: project.id, origin: preview });
+    const add = await b.post('/connect/allow', { project: project.id, origin: preview, return: `${preview}/#openparley` });
     expect(add.status).toBe(303);
     expect(repo.findProject(project.id)!.origins).toEqual([SITE, preview]);
     const signedIn = await (await b.request(add.headers.get('location')!)).text();
-    expect(signedIn).toContain(`postMessage(message, "${preview}")`);
+    expect(signedIn).toContain(`url=${preview}/#openparley&amp;openparley-code=`);
 
-    // Adding again is a no-op; a wildcard or garbage can't be smuggled in through the popup.
+    // Adding again is a no-op; a wildcard or garbage can't be smuggled in.
     await b.post('/connect/allow', { project: project.id, origin: preview });
     expect((await b.post('/connect/allow', { project: project.id, origin: 'https://*.evil.test' })).status).toBe(400);
     expect(repo.findProject(project.id)!.origins).toEqual([SITE, preview]);
   });
 
-  test('members are told to ask an admin and can\'t add sites; forms from other sites are refused', async () => {
-    const { owner, invited, repo } = harness();
+  test('a member asks for a site; admins get an email, add it from the admin page, and the member hears back', async () => {
+    const sent: Mail[] = [];
+    const { owner, invited, repo } = harness({ mailer: { send: async (mail) => void sent.push(mail) } });
     const { b, project } = await owner();
     const member = await invited(b, 'member', 'max@example.com');
-    const res = await member.b.request(`/connect?project=${project.id}&origin=${encodeURIComponent('https://new.test')}`);
-    expect(res.status).toBe(403);
-    const html = await res.text();
-    expect(html).toContain('Ask an admin');
+    const page = await member.b.request(connect(project.id, 'https://new.test'));
+    expect(page.status).toBe(403);
+    const html = await page.text();
+    expect(html).toContain('Ask an admin to add it');
     expect(html).not.toContain('/connect/allow');
     expect((await member.b.post('/connect/allow', { project: project.id, origin: 'https://new.test' })).status).toBe(403);
     expect((await b.post('/connect/allow', { project: project.id, origin: 'https://new.test' }, { origin: 'https://evil.test' })).status).toBe(403);
-    expect(repo.findProject(project.id)!.origins).toEqual([SITE]);
+
+    const asked = await member.b.post('/connect/request', { project: project.id, origin: 'https://new.test', return: 'https://new.test/' });
+    expect(await asked.text()).toContain('asked the admins');
+    expect(sent.at(-1)).toMatchObject({ to: 'olivia@example.com', replyTo: 'max@example.com', subject: 'max asked to use OpenParley on new.test' });
+    // Asking again doesn't email again.
+    await member.b.post('/connect/request', { project: project.id, origin: 'https://new.test' });
+    expect(sent.filter((mail) => mail.subject.includes('asked to use'))).toHaveLength(1);
+
+    const admin = await (await b.request('/admin')).text();
+    expect(admin).toContain('Sites teammates asked for');
+    expect(admin).toContain('<code>https://new.test</code> for Shop');
+    expect(await (await member.b.request('/admin')).text()).not.toContain('Sites teammates asked for');
+
+    await b.post('/admin/site-requests', { project: project.id, origin: 'https://new.test', action: 'add' });
+    expect(repo.findProject(project.id)!.origins).toEqual([SITE, 'https://new.test']);
+    expect(sent.at(-1)).toMatchObject({ to: 'max@example.com', subject: 'You can use OpenParley on new.test now' });
+    expect(sent.at(-1)!.text).toContain(`${PUBLIC_URL}/connect?project=${project.id}&origin=https%3A%2F%2Fnew.test`);
+    expect(await (await b.request('/admin')).text()).not.toContain('Sites teammates asked for');
+
+    // Dismissed requests just go away.
+    await member.b.post('/connect/request', { project: project.id, origin: 'https://other.test' });
+    await b.post('/admin/site-requests', { project: project.id, origin: 'https://other.test', action: 'dismiss' });
+    expect(repo.listSiteRequests()).toEqual([]);
+    expect(repo.findProject(project.id)!.origins).not.toContain('https://other.test');
   });
 
   test('production sites are a separate list, always allowed to sign in, and the one-click add never makes one', async () => {
@@ -136,29 +200,20 @@ describe('connect popup', () => {
     const { b, project } = await owner();
     await b.post(`/admin/projects/${project.id}`, { name: 'Shop', origins: `${SITE}\nhttps://*.preview.shop.test` });
     expect(repo.findProject(project.id)!.origins).toEqual([SITE, 'https://*.preview.shop.test']);
-    const res = await b.request(`/connect?project=${project.id}&origin=${encodeURIComponent('https://pr-7.preview.shop.test')}`);
-    expect(await res.text()).toContain('postMessage(message, "https://pr-7.preview.shop.test")');
-    expect((await b.request(`/connect?project=${project.id}&origin=${encodeURIComponent('https://preview.shop.test')}`)).status).toBe(403);
+    const res = await b.request(connect(project.id, 'https://pr-7.preview.shop.test'));
+    expect(await res.text()).toContain('url=https://pr-7.preview.shop.test/#openparley-code=');
+    expect((await b.request(connect(project.id, 'https://preview.shop.test'))).status).toBe(403);
   });
 
   test('sends signed-out users to the login page and back', async () => {
     const { owner, browser } = harness();
     const { project } = await owner();
-    const res = await browser().request(`/connect?project=${project.id}&origin=${encodeURIComponent(SITE)}`);
+    const res = await browser().request(connect(project.id, SITE));
     expect(res.status).toBe(302);
-    expect(decodeURIComponent(res.headers.get('location')!)).toBe(`/login?next=/connect?project=${project.id}&origin=${encodeURIComponent(SITE)}`);
-  });
-
-  test('posts the token only to the requesting origin and forbids framing', async () => {
-    const { owner } = harness();
-    const { b, project } = await owner();
-    const res = await b.request(`/connect?project=${project.id}&origin=${encodeURIComponent(SITE)}`);
-    const html = await res.text();
-    expect(html).toContain(`postMessage(message, "${SITE}")`);
-    expect(res.headers.get('x-frame-options')).toBe('DENY');
-    expect(res.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
+    expect(res.headers.get('location')).toBe(`/login?next=${encodeURIComponent(connect(project.id, SITE))}`);
   });
 });
+
 
 describe('admin', () => {
   test('validates project origins', async () => {
@@ -253,20 +308,20 @@ describe('invites by email', () => {
     expect(mails).toHaveLength(1);
     expect(mails[0]).toMatchObject({ to: 'pat@example.com', replyTo: 'olivia@example.com', subject: 'Olivia Owner invited you to OpenParley' });
     expect(mails[0]!.text).toContain('review Shop with OpenParley');
+    expect(mails[0]!.text).toContain(`Then you're on ${SITE} with OpenParley open`);
     const link = /(http:\/\/parley\.test\/invite\/[\w-]+)/.exec(mails[0]!.text)![1]!;
     expect(page).toContain(link);
     expect(await (await b.request('/admin')).text()).toContain('pat@example.com (member)');
     expect(repo.listPendingInvites()[0]!.email).toBe('pat@example.com');
 
-    // The invite page has the address filled in; accepting lands on a welcome with the team's sites.
+    // The invite page has the address filled in; joining goes straight to the site, signed in, OpenParley open.
     const pat = browser();
     const path = new URL(link).pathname;
     expect(await (await pat.request(path)).text()).toContain('value="pat@example.com"');
     const accepted = await pat.post(path, { name: 'Pat', email: 'pat@example.com', password: 'another long password' });
-    expect(accepted.headers.get('location')).toBe('/admin?welcome=1');
-    const welcome = await (await pat.request('/admin?welcome=1')).text();
-    expect(welcome).toContain('Welcome, Pat.');
-    expect(welcome).toContain(`href="${SITE}/#openparley"`);
+    const landing = accepted.headers.get('location')!;
+    expect(landing).toBe(`/connect?${new URLSearchParams({ project: repo.listProjects()[0]!.id, origin: SITE, return: `${SITE}/#openparley` })}`);
+    expect(await (await pat.request(landing)).text()).toContain(`url=${SITE}/#openparley&amp;openparley-code=`);
   });
 
   test('without mail, or when it fails, the admin gets the link to send themselves', async () => {
@@ -282,13 +337,25 @@ describe('invites by email', () => {
     expect((await b.b.post('/admin/invites', { email: 'not an email', role: 'member' })).status).toBe(400);
   });
 
-  test('the sites list skips wildcards', async () => {
+  test('the sites list signs you in on the way; wildcards are skipped, someone\'s own computer comes last', async () => {
     const { owner, repo } = harness();
     const { b, project } = await owner();
-    repo.updateProject(project.id, 'Shop', [SITE, 'https://*.preview.shop.test']);
+    repo.updateProject(project.id, 'Shop', ['http://localhost:5173', SITE, 'https://*.preview.shop.test']);
     const page = await (await b.request('/admin')).text();
-    expect(page).toContain(`href="${SITE}/#openparley"`);
-    expect(page).not.toContain('href="https://*.preview');
+    const open = (origin: string) => `href="/connect?project=${project.id}&amp;origin=${encodeURIComponent(origin)}&amp;return=${encodeURIComponent(`${origin}/#openparley`)}"`;
+    expect(page).toContain(open(SITE));
+    expect(page.indexOf(open(SITE))).toBeLessThan(page.indexOf(open('http://localhost:5173')));
+    expect(page).toContain('http://localhost:5173 · only on the computer running it');
+    expect(page).not.toContain('https%3A%2F%2F*.preview');
+  });
+
+  test('without a site teammates can open (only loopback here), joining lands on the admin page with a welcome', async () => {
+    const { owner, browser, repo } = harness();
+    const { b, project } = await owner();
+    repo.updateProject(project.id, 'Shop', ['http://localhost:5173']);
+    const link = /\/invite\/([\w-]+)/.exec(await (await b.post('/admin/invites', { role: 'member' })).text())![0]!;
+    const accepted = await browser().post(link, { name: 'Pat', email: 'pat@example.com', password: 'another long password' });
+    expect(accepted.headers.get('location')).toBe('/admin?welcome=1');
   });
 });
 

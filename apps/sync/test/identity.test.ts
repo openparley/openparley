@@ -93,7 +93,8 @@ describe('hand-off from a trusted front door', () => {
 
     const before = changes();
     const res = await handoff(browser(), GITHUB, `/invite/${invite}`);
-    expect(res.headers.get('location')).toBe('/admin?welcome=1');
+    // Joined: straight onto the team's site, signed in.
+    expect(res.headers.get('location')).toStartWith('/connect?');
     const mia = repo.findActiveUserByGithub('42')!;
     expect(mia).toMatchObject({ email: 'mia@acme.test', name: 'Mia', role: 'member', passwordHash: '', emailVerified: false, githubLogin: 'mia-dev' });
     expect(changes()).toBeGreaterThan(before);
