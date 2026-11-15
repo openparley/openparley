@@ -1,12 +1,11 @@
 // Operator tool. Safe to run next to the server: changes in
 // control.db apply on the server's next request for that workspace.
-//   bun ee/cloud/src/cli.ts create acme "Acme Inc" [--members 10] [--projects 3] [--threads 100]
+//   bun ee/cloud/src/cli.ts create acme "Acme Inc" --owner olivia@acme.test [--members 10] [--projects 3] [--threads 100]
 //   bun ee/cloud/src/cli.ts list
 //   bun ee/cloud/src/cli.ts suspend acme | resume acme
 //   bun ee/cloud/src/cli.ts limits acme --members 25 [--projects none] [--threads none]
-//   bun ee/cloud/src/cli.ts setup-link acme     (when the owner lost theirs; useless once they've set up)
+//   bun ee/cloud/src/cli.ts owner acme olivia@acme.test   (a workspace without an owner; they sign in with a Cloud account for that email)
 //   bun ee/cloud/src/cli.ts upgrade-link acme   (a free workspace's 24-hour upgrade link; send it only to the billing contact)
-//   bun ee/cloud/src/cli.ts signup-link acme    (a free sign-up's confirmation link; send it only to the address that signed up)
 import { parseArgs } from 'node:util';
 import { REQUESTED_RENEWAL_MS } from './billing';
 import { Cloud } from './cloud';
@@ -15,7 +14,7 @@ import { loadCloudConfig } from './config';
 const { positionals, values } = parseArgs({
   args: Bun.argv.slice(2),
   allowPositionals: true,
-  options: { members: { type: 'string' }, projects: { type: 'string' }, threads: { type: 'string' } },
+  options: { owner: { type: 'string' }, members: { type: 'string' }, projects: { type: 'string' }, threads: { type: 'string' } },
 });
 const [command, slug, name] = positionals;
 
@@ -31,9 +30,9 @@ const cloud = new Cloud(loadCloudConfig());
 try {
   switch (command) {
     case 'create': {
-      if (!slug || !name) throw new Error('Usage: create <slug> "<name>" [--members N] [--projects N] [--threads N]');
-      const { setupUrl } = cloud.provision({ slug, name, maxMembers: limit(values.members), maxProjects: limit(values.projects), maxThreads: limit(values.threads) });
-      console.log(`Created ${slug}. Send the owner this one-time setup link:\n  ${setupUrl}`);
+      if (!slug || !name || !values.owner) throw new Error('Usage: create <slug> "<name>" --owner <email> [--members N] [--projects N] [--threads N]');
+      const tenant = cloud.provision({ slug, name, maxMembers: limit(values.members), maxProjects: limit(values.projects), maxThreads: limit(values.threads) }, { email: values.owner });
+      console.log(`Created ${slug}. ${values.owner} signs in at ${cloud.controlUrl()}/login with GitHub or an emailed link and opens it:\n  ${cloud.controlUrl()}/open/${tenant.id}`);
       break;
     }
     case 'list':
@@ -54,10 +53,11 @@ try {
       cloud.control.update(slug, { maxMembers: limit(values.members), maxProjects: limit(values.projects), maxThreads: limit(values.threads) });
       console.log(`${slug}: limits updated`);
       break;
-    case 'setup-link': {
+    case 'owner': {
       const tenant = slug ? cloud.control.find(slug) : null;
-      if (!tenant) throw new Error('Usage: setup-link <slug>');
-      console.log(cloud.hasOwner(tenant.slug) ? `${slug} already has an owner; they can sign in.` : cloud.setupUrl(tenant));
+      const email = positionals[2];
+      if (!tenant || !email) throw new Error('Usage: owner <slug> <email>');
+      console.log(cloud.createOwner(tenant, { email }) ? `${email} owns ${slug}; they sign in at ${cloud.controlUrl()}/login.` : `${slug} already has an owner.`);
       break;
     }
     case 'upgrade-link': {
@@ -68,15 +68,8 @@ try {
       console.log(cloud.renewalUrl(tenant.slug, REQUESTED_RENEWAL_MS));
       break;
     }
-    case 'signup-link': {
-      const signup = slug ? cloud.control.pendingFreeSignup(slug) : null;
-      if (!signup) throw new Error('Usage: signup-link <slug> (needs an unconfirmed free sign-up from the last 24 hours)');
-      console.log(`Signed up as: ${signup.email}`);
-      console.log(cloud.confirmUrl(signup.id));
-      break;
-    }
     default:
-      throw new Error('Commands: create, list, suspend, resume, limits, setup-link, upgrade-link, signup-link');
+      throw new Error('Commands: create, list, suspend, resume, limits, owner, upgrade-link');
   }
 } catch (error) {
   console.error(error instanceof Error ? error.message : error);

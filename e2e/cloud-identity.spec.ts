@@ -14,7 +14,7 @@ test('sign up with GitHub, then an agent connects through the one MCP URL and wo
   await page.getByRole('link', { name: 'olivia-dev' }).click();
 
   // Back on Cloud, signed in: no email field, the name starts as the GitHub username.
-  await expect(page.getByText('Signed in as')).toBeVisible();
+  await expect(page.locator('header').getByText('olivia-dev')).toBeVisible();
   await expect(page.getByLabel('Your email')).toHaveCount(0);
   const name = `Acme ${Date.now().toString(36)}`;
   await page.getByLabel('Company or project name').fill(name);

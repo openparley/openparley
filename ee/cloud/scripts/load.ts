@@ -18,7 +18,7 @@ const mb = () => {
 };
 
 const baseline = mb();
-for (let i = 0; i < total; i++) cloud.provision({ slug: `w${i}`, name: `W${i}` });
+for (let i = 0; i < total; i++) cloud.provision({ slug: `w${i}`, name: `W${i}` }, { email: 'o@example.com' });
 cloud.closeIdle(Date.now() + 24 * 3600_000);
 const afterProvision = mb();
 
@@ -40,10 +40,10 @@ for (let i = 0; i < active; i++) {
     cookie = res.headers.get('set-cookie')?.split(';')[0] ?? cookie;
     return res.text();
   };
-  const setupToken = cloud.control.find(slug)!.setupToken;
-  await go('/setup', { token: setupToken, name: 'Owner', email: 'o@example.com', password: 'correct horse battery' });
-  await go('/admin/projects', { name: 'Site', origins: SITE });
+  const handoff = new URL(cloud.handoffUrl(cloud.control.find(slug)!, cloud.accounts.fromEmail('o@example.com')));
+  await go(handoff.pathname + handoff.search);
   const project = /openparley\.js\?project=([\w-]+)/.exec(await go('/admin'))![1]!;
+  await go(`/admin/projects/${project}`, { name: 'Site', origins: SITE });
   const token = /"token":"([^"]+)"/.exec(await go(`/connect?project=${project}&origin=${encodeURIComponent(SITE)}`))![1]!;
   tokens.push({ slug, token, project });
   for (let t = 0; t < 10; t++) {

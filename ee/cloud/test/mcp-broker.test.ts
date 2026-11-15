@@ -79,11 +79,10 @@ const hiddenInputs = (html: string) =>
   Object.fromEntries([...html.matchAll(/<input type="hidden" name="([^"]+)" value="([^"]*)"/g)].map((m) => [m[1]!, m[2]!.replaceAll('&amp;', '&')]));
 
 async function workspace(cloud: Cloud, slug: string) {
-  const { tenant, setupUrl } = cloud.provision({ slug, name: slug[0]!.toUpperCase() + slug.slice(1) });
+  const tenant = cloud.provision({ slug, name: slug[0]!.toUpperCase() + slug.slice(1) }, { email: 'olivia@acme.test', name: 'Olivia' });
   const owner = browser(cloud);
-  const setup = new URL(setupUrl);
-  await owner.post(`${setup.origin}/setup`, { token: setup.searchParams.get('token')!, name: 'Olivia', email: 'olivia@acme.test', password: 'correct horse battery' });
-  return { tenant, owner, url: setup.origin };
+  await owner.go(cloud.handoffUrl(tenant, cloud.accounts.fromEmail('olivia@acme.test')));
+  return { tenant, owner, url: cloud.workspaceUrl(slug) };
 }
 
 async function register(cloud: Cloud) {
@@ -136,9 +135,6 @@ describe('one MCP URL for every workspace', () => {
   test('sign in, the only workspace is picked, approve on its consent page; the agent works, refreshes and revokes', async () => {
     const { cloud, mails } = makeCloud();
     const { url, owner, tenant } = await workspace(cloud, 'acme');
-    // Confirm the owner's email so the Cloud account finds the workspace.
-    await owner.post(`${url}/admin/email-confirmation`, {});
-    await owner.post(/(https:\/\/\S+\/confirm-email\/\S+)/.exec(mails.at(-1)!.text)![1]!, {});
 
     const clientId = await register(cloud);
     const me = browser(cloud);
@@ -219,8 +215,6 @@ describe('one MCP URL for every workspace', () => {
   test('declining on the consent page tells the agent', async () => {
     const { cloud, mails } = makeCloud();
     const { url, owner } = await workspace(cloud, 'acme');
-    await owner.post(`${url}/admin/email-confirmation`, {});
-    await owner.post(/(https:\/\/\S+\/confirm-email\/\S+)/.exec(mails.at(-1)!.text)![1]!, {});
     const clientId = await register(cloud);
     const me = browser(cloud);
     await me.go(`${CONTROL}/auth/github`);

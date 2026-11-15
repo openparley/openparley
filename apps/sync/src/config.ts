@@ -29,6 +29,11 @@ export interface Config {
    * labelled `label`); `accountUrl`: its own sign-in (e.g. an emailed link). `next` is appended to both.
    */
   trustedSignIn?: { key: string; startUrl: string | null; label: string; accountUrl?: string | null } | null;
+  /**
+   * People sign in with a password made here (default). Off (a host with `trustedSignIn` that has accounts
+   * of its own, like OpenParley Cloud): only through GitHub or the host's sign-in, and the host creates the owner.
+   */
+  passwords?: boolean;
   /** Where agents connect. Default `<PUBLIC_URL>/mcp`; a host in front of many servers (OpenParley Cloud) gives its shared URL. */
   mcpUrl?: string | null;
   /** Put in front of agent tokens shown on the admin page, so the host's `mcpUrl` knows which server they're for. */

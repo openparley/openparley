@@ -75,6 +75,8 @@ export function webRoutes({ repo, config, setupToken, clientIp, authorize, maile
   const external = externalSignIn(config);
   const account = accountSignIn(config);
   const confirmMail = new RateLimiter(3, 60 * 60 * 1000);
+  /** A password, or a confirmed email the front door's emailed link can match. */
+  const canSignInWithoutGithub = (user: User) => !!user.passwordHash || (!!account && user.emailVerified);
 
   web.use('*', csrf({ origin: new URL(config.publicUrl).origin }));
   web.use('*', async (c, next) => {
@@ -106,8 +108,11 @@ export function webRoutes({ repo, config, setupToken, clientIp, authorize, maile
 
   // --- first-run setup ---------------------------------------------------
 
+  const passwords = config.passwords !== false;
+
   web.get('/setup', (c) => {
     if (repo.hasUsers()) return c.redirect('/login');
+    if (!passwords) return c.html(<Message title="Not set up yet">This workspace gets its owner from where it was created.</Message>, 404);
     const token = c.req.query('token') ?? '';
     if (token !== setupToken) {
       return c.html(
@@ -123,6 +128,7 @@ export function webRoutes({ repo, config, setupToken, clientIp, authorize, maile
 
   web.post('/setup', async (c) => {
     if (repo.hasUsers()) return c.redirect('/login');
+    if (!passwords) return c.notFound();
     const form = await c.req.parseBody();
     if (form.token !== setupToken) return c.text('Invalid setup token.', 403);
     const values = { name: String(form.name ?? ''), email: String(form.email ?? '') };
@@ -141,23 +147,24 @@ export function webRoutes({ repo, config, setupToken, clientIp, authorize, maile
     if (!repo.hasUsers()) return c.redirect('/setup');
     const next = safeNext(c.req.query('next'));
     if (c.get('user')) return c.redirect(next);
-    return c.html(<LoginPage privacyUrl={config.privacyUrl} next={next} external={external} account={account} />);
+    return c.html(<LoginPage privacyUrl={config.privacyUrl} next={next} external={external} account={account} passwords={passwords} />);
   });
 
   web.post('/login', async (c) => {
+    if (!passwords) return c.notFound();
     const form = await c.req.parseBody();
     const email = String(form.email ?? '').trim().toLowerCase();
     const next = safeNext(String(form.next ?? ''));
     const key = `${clientIp(c)}|${email}`;
     if (limiter.blocked(key)) {
-      return c.html(<LoginPage privacyUrl={config.privacyUrl} next={next} email={email} external={external} account={account} error="Too many attempts. Wait a few minutes and try again." />, 429);
+      return c.html(<LoginPage privacyUrl={config.privacyUrl} next={next} email={email} external={external} account={account} passwords error="Too many attempts. Wait a few minutes and try again." />, 429);
     }
     const user = repo.findActiveUserByEmail(email);
     // Accounts without a password (GitHub only) never match one.
     const valid = await verifyPassword(String(form.password ?? ''), user?.passwordHash || DUMMY_HASH);
     if (!user || !user.passwordHash || !valid) {
       limiter.fail(key);
-      return c.html(<LoginPage privacyUrl={config.privacyUrl} next={next} email={email} external={external} account={account} error="That email and password don't match." />, 401);
+      return c.html(<LoginPage privacyUrl={config.privacyUrl} next={next} email={email} external={external} account={account} passwords error="That email and password don't match." />, 401);
     }
     limiter.reset(key);
     signIn(c, user);
@@ -197,7 +204,9 @@ export function webRoutes({ repo, config, setupToken, clientIp, authorize, maile
     const invite = inviteToken ? repo.findUsableInvite(inviteToken) : null;
     if (invite && (identity.email || invite.email)) {
       if (membersFull()) return c.html(<Message title="No seats left">This OpenParley server is full. Ask an admin to make room, then use this link again.</Message>, 403);
-      const email = invite.email ?? identity.email!;
+      // The account's email has to be one it can sign in with again: without GitHub, that's a confirmed one.
+      const invited = invite.email?.toLowerCase();
+      const email = invited && (identity.githubId || confirmed.includes(invited)) ? invite.email! : (confirmed[0] ?? invite.email ?? identity.email!);
       if (repo.emailTaken(email)) return c.html(<Message title="Account exists">An account with {email} already exists here. Sign in to it instead.</Message>, 409);
       const joined = repo.acceptInvite(inviteToken!, {
         email,
@@ -215,8 +224,8 @@ export function webRoutes({ repo, config, setupToken, clientIp, authorize, maile
     const who = identity.githubLogin ? `GitHub account ${identity.githubLogin}` : (identity.email ?? 'that account');
     return c.html(
       <Message title="No account here">
-        There's no account for {who} on this server{identity.githubLogin ? ' yet' : ''}. Ask an admin for an invite link, or sign in with your email and
-        password and connect GitHub on the admin page.
+        There's no account for {who} here{identity.githubLogin ? ' yet' : ''}. Ask an admin for an invite link
+        {passwords ? ', or sign in with your email and password and connect GitHub on the admin page' : ''}.
       </Message>,
       403,
     );
@@ -304,7 +313,7 @@ export function webRoutes({ repo, config, setupToken, clientIp, authorize, maile
     const denied = requireUser(c);
     if (denied) return denied;
     const user = c.get('user')!;
-    if (!user.passwordHash) return renderAdmin(c, { error: "GitHub is your only way to sign in here, so it can't be disconnected." }, 400);
+    if (!canSignInWithoutGithub(user)) return renderAdmin(c, { error: "GitHub is your only way to sign in here, so it can't be disconnected." }, 400);
     repo.unlinkGithub(user.id);
     return c.redirect('/admin');
   });
@@ -387,11 +396,13 @@ export function webRoutes({ repo, config, setupToken, clientIp, authorize, maile
         values={invite.email ? { name: '', email: invite.email } : undefined}
         external={external}
         account={account}
+        passwords={passwords}
       />,
     );
   });
 
   web.post('/invite/:token', async (c) => {
+    if (!passwords) return c.notFound();
     const token = c.req.param('token');
     const key = `${clientIp(c)}|invite`;
     if (limiter.blocked(key)) return c.text('Too many attempts. Try again later.', 429);
@@ -459,6 +470,7 @@ export function webRoutes({ repo, config, setupToken, clientIp, authorize, maile
         nonce={c.get('nonce')}
         canConfirmEmail={!!mailer}
         external={external}
+        canDisconnectGithub={canSignInWithoutGithub(c.get('user')!)}
         mcpUrl={config.mcpUrl ?? `${config.publicUrl}/mcp`}
       />,
       status,
@@ -840,6 +852,16 @@ function ExternalButton({ external, next, label }: { external: External; next: s
   ) : null;
 }
 
+function EmailLinkButton({ account, next, label = 'Email me a sign-in link' }: { account?: ((next: string) => string) | null; next: string; label?: string }) {
+  return account ? (
+    <p>
+      <a class="button secondary" href={account(next)}>
+        {label}
+      </a>
+    </p>
+  ) : null;
+}
+
 function AccountLink({ account, next, text }: { account?: ((next: string) => string) | null; next: string; text: string }) {
   return account ? (
     <p class="muted">
@@ -848,22 +870,36 @@ function AccountLink({ account, next, text }: { account?: ((next: string) => str
   ) : null;
 }
 
-function LoginPage(props: { privacyUrl: string | null; next: string; email?: string; error?: string; external: External; account: ((next: string) => string) | null }) {
-  const { privacyUrl, next, email, error, external, account } = props;
+function LoginPage(props: {
+  privacyUrl: string | null;
+  next: string;
+  email?: string;
+  error?: string;
+  external: External;
+  account: ((next: string) => string) | null;
+  passwords: boolean;
+}) {
+  const { privacyUrl, next, email, error, external, account, passwords } = props;
   return (
     <Page title="Sign in">
       <h1>Sign in to OpenParley</h1>
       <ErrorBox error={error} />
       <ExternalButton external={external} next={next} />
-      <form method="post" action="/login" class="box">
-        <input type="hidden" name="next" value={next} />
-        <label for="email">Email</label>
-        <input id="email" name="email" type="email" required autocomplete="email" value={email} autofocus />
-        <label for="password">Password</label>
-        <input id="password" name="password" type="password" required autocomplete="current-password" />
-        <button type="submit">Sign in</button>
-      </form>
-      <AccountLink account={account} next={next} text="No password?" />
+      {passwords ? (
+        <>
+          <form method="post" action="/login" class="box">
+            <input type="hidden" name="next" value={next} />
+            <label for="email">Email</label>
+            <input id="email" name="email" type="email" required autocomplete="email" value={email} autofocus />
+            <label for="password">Password</label>
+            <input id="password" name="password" type="password" required autocomplete="current-password" />
+            <button type="submit">Sign in</button>
+          </form>
+          <AccountLink account={account} next={next} text="No password?" />
+        </>
+      ) : (
+        <EmailLinkButton account={account} next={next} />
+      )}
       <p class="muted">No account? Ask an admin of this server for an invite link.</p>
       <PrivacyLine privacyUrl={privacyUrl} />
     </Page>
@@ -881,7 +917,7 @@ function vscodeInstall(url: string): string {
 }
 
 /** How you sign in here. Shown only where there's a choice (GitHub available, or already linked). */
-function Account({ user, external }: { user: User; external: External }) {
+function Account({ user, external, canDisconnect }: { user: User; external: External; canDisconnect: boolean }) {
   if (!external && !user.githubId) return null;
   return (
     <>
@@ -896,7 +932,7 @@ function Account({ user, external }: { user: User; external: External }) {
             </td>
             <td style="text-align:right">
               {user.githubId ? (
-                user.passwordHash ? (
+                canDisconnect ? (
                   <form method="post" action="/admin/github/disconnect" class="inline">
                     <button type="submit" class="secondary">
                       Disconnect
@@ -999,18 +1035,25 @@ function inviteEmail({ to, inviter, link, projects }: { to: string; inviter: Use
   };
 }
 
-function InvitePage({ privacyUrl, token, error, values, external = null, account = null }: AccountPageProps) {
+function InvitePage({ privacyUrl, token, error, values, external = null, account = null, passwords = true }: AccountPageProps & { passwords?: boolean }) {
+  const next = `/invite/${token}`;
   return (
     <Page title="Join OpenParley">
       <h1>Join your team on OpenParley</h1>
       <ErrorBox error={error} />
-      <ExternalButton external={external} next={`/invite/${token}`} label={external?.label.replace(/^Continue/, 'Join')} />
-      {external && <p class="muted">Or create a password:</p>}
-      <form method="post" action={`/invite/${encodeURIComponent(token)}`} class="box">
-        <AccountFields values={values} />
-        <button type="submit">Create account</button>
-      </form>
-      <AccountLink account={account} next={`/invite/${token}`} text="Rather not have a password?" />
+      <ExternalButton external={external} next={next} label={external?.label.replace(/^Continue/, 'Join')} />
+      {passwords ? (
+        <>
+          {external && <p class="muted">Or create a password:</p>}
+          <form method="post" action={`/invite/${encodeURIComponent(token)}`} class="box">
+            <AccountFields values={values} />
+            <button type="submit">Create account</button>
+          </form>
+          <AccountLink account={account} next={next} text="Rather not have a password?" />
+        </>
+      ) : (
+        <EmailLinkButton account={account} next={next} label="Join with an emailed link" />
+      )}
       <PrivacyLine privacyUrl={privacyUrl} />
     </Page>
   );
@@ -1134,9 +1177,10 @@ function AdminPage(props: {
   nonce: string;
   canConfirmEmail: boolean;
   external: External;
+  canDisconnectGithub: boolean;
   mcpUrl: string;
 }) {
-  const { user, projects, members, invites, publicUrl, limits, limitsUrl, threadsCreated, agents, notifications, flash, nonce, canConfirmEmail, external, mcpUrl } = props;
+  const { user, projects, members, invites, publicUrl, limits, limitsUrl, threadsCreated, agents, notifications, flash, nonce, canConfirmEmail, external, canDisconnectGithub, mcpUrl } = props;
   const admin = user.role !== 'member';
   const seatsFull = limits.members !== null && members.length + invites.length >= limits.members;
   return (
@@ -1418,7 +1462,7 @@ function AdminPage(props: {
           )}
         </>
       )}
-      <Account user={user} external={external} />
+      <Account user={user} external={external} canDisconnect={canDisconnectGithub} />
       <Notifications user={user} projects={projects} {...notifications} saved={flash && 'saved' in flash ? flash.saved : null} />
       <script nonce={nonce} dangerouslySetInnerHTML={{ __html: COPY_SCRIPT }} />
     </Page>

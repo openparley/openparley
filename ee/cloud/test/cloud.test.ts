@@ -47,12 +47,11 @@ function browser(cloud: Cloud, slug: string) {
 
 /** Provisions a workspace, creates its owner through the setup link, a project, and an API token. */
 async function workspace(cloud: Cloud, slug: string, limits: { maxMembers?: number; maxProjects?: number; maxThreads?: number } = {}) {
-  const { setupUrl } = cloud.provision({ slug, name: slug.toUpperCase(), ...limits });
+  const tenant = cloud.provision({ slug, name: slug.toUpperCase(), ...limits }, { email: 'owner@example.com', name: `${slug} owner` });
   const b = browser(cloud, slug);
-  const setup = new URL(setupUrl);
-  expect(setup.host).toBe(`${slug}.${DOMAIN}`);
-  const res = await b.post('/setup', { token: setup.searchParams.get('token')!, name: `${slug} owner`, email: 'owner@example.com', password: 'correct horse battery' });
-  expect(res.status).toBe(302);
+  const handoff = new URL(cloud.handoffUrl(tenant, cloud.accounts.fromEmail('owner@example.com')));
+  expect(handoff.host).toBe(`${slug}.${DOMAIN}`);
+  expect((await b.request(handoff.pathname + handoff.search)).status).toBe(302);
   // The owner starts with a project; it becomes the shop.
   const project = /openparley\.js\?project=([\w-]+)/.exec(await (await b.request('/admin')).text())![1]!;
   await b.post(`/admin/projects/${project}`, { name: 'Shop', origins: SITE });
@@ -72,7 +71,7 @@ async function workspace(cloud: Cloud, slug: string, limits: { maxMembers?: numb
 describe('routing', () => {
   test('control plane, workspaces and unknown hosts', async () => {
     const { cloud } = makeCloud();
-    cloud.provision({ slug: 'acme', name: 'Acme' });
+    cloud.provision({ slug: 'acme', name: 'Acme' }, { email: 'owner@example.com' });
     const health = await cloud.fetch(new Request(`https://cloud.${DOMAIN}/health`));
     expect(await health.json()).toEqual({ ok: true, workspaces: 1, open: 1 });
     expect((await cloud.fetch(new Request(`https://acme.${DOMAIN}/health`))).status).toBe(200);
@@ -85,7 +84,7 @@ describe('routing', () => {
 
   test('uses the Host header and ignores port and case', async () => {
     const { cloud } = makeCloud();
-    cloud.provision({ slug: 'acme', name: 'Acme' });
+    cloud.provision({ slug: 'acme', name: 'Acme' }, { email: 'owner@example.com' });
     const res = await cloud.fetch(new Request('http://127.0.0.1:4000/health', { headers: { host: `ACME.${DOMAIN}:4000` } }));
     expect(res.status).toBe(200);
   });
@@ -93,10 +92,10 @@ describe('routing', () => {
   test('workspace names are validated', () => {
     const { cloud } = makeCloud();
     for (const slug of ['', '-acme', 'acme-', 'Acme', 'a.b', 'cloud', 'www', 'x'.repeat(33)]) {
-      expect(() => cloud.provision({ slug, name: 'X' })).toThrow();
+      expect(() => cloud.provision({ slug, name: 'X' }, { email: 'owner@example.com' })).toThrow();
     }
-    cloud.provision({ slug: 'acme', name: 'Acme' });
-    expect(() => cloud.provision({ slug: 'acme', name: 'Again' })).toThrow('already exists');
+    cloud.provision({ slug: 'acme', name: 'Acme' }, { email: 'owner@example.com' });
+    expect(() => cloud.provision({ slug: 'acme', name: 'Again' }, { email: 'owner@example.com' })).toThrow('already exists');
   });
 });
 
@@ -147,13 +146,47 @@ describe('isolation', () => {
     expect(res.status).toBe(302);
   });
 
-  test('a setup link only works on its own workspace', async () => {
+  test('a hand-off only signs in on its own workspace', async () => {
     const { cloud } = makeCloud();
-    const { setupUrl } = cloud.provision({ slug: 'acme', name: 'Acme' });
-    cloud.provision({ slug: 'globex', name: 'Globex' });
-    const token = new URL(setupUrl).searchParams.get('token')!;
-    const res = await browser(cloud, 'globex').post('/setup', { token, name: 'Mallory', email: 'm@example.com', password: 'correct horse battery' });
-    expect(res.status).toBe(403);
+    const acme = cloud.provision({ slug: 'acme', name: 'Acme' }, { email: 'owner@example.com' });
+    cloud.provision({ slug: 'globex', name: 'Globex' }, { email: 'owner@example.com' });
+    const handoff = new URL(cloud.handoffUrl(acme, cloud.accounts.fromEmail('owner@example.com')));
+    const res = await browser(cloud, 'globex').request(handoff.pathname + handoff.search);
+    expect(res.status).toBe(400);
+  });
+
+  test('workspaces have no passwords: people sign in with a Cloud account', async () => {
+    const { cloud } = makeCloud();
+    const acme = await workspace(cloud, 'acme');
+    const anonymous = browser(cloud, 'acme');
+    const login = await (await anonymous.request('/login')).text();
+    expect(login).not.toContain('type="password"');
+    expect(login).toContain(`href="https://cloud.${DOMAIN}/login?workspace=`);
+    expect(login).toContain('Email me a sign-in link');
+    expect((await anonymous.post('/login', { email: 'owner@example.com', password: 'x' })).status).toBe(404);
+    expect((await anonymous.request('/setup')).status).toBe(302);
+
+    const invite = /\/invite\/([\w-]+)/.exec(await (await acme.b.post('/admin/invites', { role: 'member' })).text())![1]!;
+    const page = await (await anonymous.request(`/invite/${invite}`)).text();
+    expect(page).not.toContain('type="password"');
+    expect(page).toContain('Join with an emailed link');
+    expect((await anonymous.post(`/invite/${invite}`, { name: 'M', email: 'm@example.com', password: 'correct horse battery' })).status).toBe(404);
+  });
+});
+
+describe('joining a workspace', () => {
+  test('someone joins with an emailed link from another address than the invite named, and can sign in again with it', async () => {
+    const { cloud } = makeCloud();
+    const acme = await workspace(cloud, 'acme');
+    const tenant = cloud.control.find('acme')!;
+    const invite = /\/invite\/([\w-]+)/.exec(await (await acme.b.post('/admin/invites', { role: 'member', email: 'mia@work.test' })).text())![1]!;
+    const mia = cloud.accounts.fromEmail('mia@home.test');
+    const join = new URL(cloud.handoffUrl(tenant, mia, `/invite/${invite}`));
+    expect((await browser(cloud, 'acme').request(join.pathname + join.search)).headers.get('location')).toBe('/admin?welcome=1');
+    expect(cloud.workspaceRepo(tenant).findActiveUserByEmail('mia@home.test')).toMatchObject({ role: 'member', emailVerified: true });
+
+    const again = new URL(cloud.handoffUrl(tenant, mia));
+    expect((await browser(cloud, 'acme').request(again.pathname + again.search)).headers.get('location')).toBe('/admin');
   });
 });
 
@@ -191,7 +224,9 @@ describe('lifecycle', () => {
     const acme = await workspace(cloud, 'acme');
     const invite = /\/invite\/([\w-]+)/.exec(await (await acme.b.post('/admin/invites', { role: 'member' })).text())![1]!;
     const mia = browser(cloud, 'acme');
-    await mia.post(`/invite/${invite}`, { name: 'Mia', email: 'mia@example.com', password: 'another long password' });
+    // Joining is signing in with a Cloud account, with the invite as where to go.
+    const join = new URL(cloud.handoffUrl(cloud.control.find('acme')!, cloud.accounts.fromEmail('mia@example.com'), `/invite/${invite}`));
+    expect((await mia.request(join.pathname + join.search)).headers.get('location')).toBe('/admin?welcome=1');
     const connect = await (await mia.request(`/connect?project=${acme.project}&origin=${encodeURIComponent(SITE)}`)).text();
     const token = /"token":"([^"]+)"/.exec(connect)![1]!;
     const { thread } = (await (await acme.api('POST', '/threads', { project: acme.project, page: '/', anchor, body: 'Hi' })).json()) as { thread: Thread };
@@ -208,7 +243,7 @@ describe('lifecycle', () => {
 
   test('never keeps more than maxOpen workspaces open (least recently used goes first)', async () => {
     const { cloud } = makeCloud({ maxOpen: 2 });
-    for (const slug of ['a1', 'a2', 'a3']) cloud.provision({ slug, name: slug });
+    for (const slug of ['a1', 'a2', 'a3']) cloud.provision({ slug, name: slug }, { email: 'owner@example.com' });
     expect(cloud.stats().open).toBe(2);
     await cloud.fetch(new Request(`https://a1.${DOMAIN}/health`));
     expect(cloud.stats().open).toBe(2);

@@ -68,35 +68,25 @@ function browser(cloud: Cloud, githubLogin = 'olivia-dev') {
   return { go, post };
 }
 
-/** A workspace whose owner set up with `email`; returns the owner's browser on it. */
+/** A workspace owned by `email`; returns the owner's browser on it, signed in through a hand-off. */
 async function workspace(cloud: Cloud, slug: string, email = 'olivia@acme.test') {
-  const { tenant, setupUrl } = cloud.provision({ slug, name: slug[0]!.toUpperCase() + slug.slice(1) });
+  const tenant = cloud.provision({ slug, name: slug[0]!.toUpperCase() + slug.slice(1) }, { email, name: 'Olivia' });
   const owner = browser(cloud);
-  const setup = new URL(setupUrl);
-  await owner.post(`${setup.origin}/setup`, { token: setup.searchParams.get('token')!, name: 'Olivia', email, password: 'correct horse battery' });
-  return { tenant, owner, url: setup.origin };
+  await owner.go(cloud.handoffUrl(tenant, cloud.accounts.fromEmail(email)));
+  return { tenant, owner, url: cloud.workspaceUrl(slug) };
 }
 
-async function confirmEmail(owner: ReturnType<typeof browser>, url: string, mails: Mail[]) {
-  await owner.post(`${url}/admin/email-confirmation`, {});
-  const link = /(https:\/\/\S+\/confirm-email\/\S+)/.exec(mails.at(-1)!.text)![1]!;
-  await owner.post(link, {});
-}
 
 describe('Cloud accounts', () => {
   test('GitHub sign-in lists the workspaces where your email is confirmed, and Open signs you in there', async () => {
-    const { cloud, mails } = makeCloud();
-    const { url, owner } = await workspace(cloud, 'acme');
+    const { cloud } = makeCloud();
+    const { url } = await workspace(cloud, 'acme');
     const me = browser(cloud);
 
+    // The owner's email comes from a Cloud account (or an operator), so it counts as confirmed from the start.
     const home = await me.go(`${CONTROL}/auth/github`);
     expect(home.url).toBe(`${CONTROL}/`);
-    // The address was typed at setup and never confirmed: not listed yet.
-    expect(home.html).toContain('No workspaces for olivia@acme.test');
-
-    await confirmEmail(owner, url, mails);
-    const list = await me.go(`${CONTROL}/`);
-    expect(list.html).toContain('Acme');
+    expect(home.html).toContain('Acme');
     const tenant = cloud.control.find('acme')!;
     const opened = await me.go(`${CONTROL}/open/${tenant.id}`);
     expect(opened.url).toBe(`${url}/admin`);
@@ -146,7 +136,6 @@ describe('Cloud accounts', () => {
   test('an emailed link signs in; opening it alone does nothing', async () => {
     const { cloud, mails } = makeCloud({ github: false });
     const { url, owner } = await workspace(cloud, 'acme');
-    await confirmEmail(owner, url, mails);
     const me = browser(cloud);
     expect((await me.go(`${CONTROL}/login`)).html).not.toContain('Continue with GitHub');
     expect((await me.post(`${CONTROL}/login/email`, { email: 'Olivia@acme.test', next: '/' })).html).toContain('sent a sign-in link to olivia@acme.test');
@@ -189,7 +178,6 @@ describe('renaming a workspace', () => {
   test('the old address keeps serving script, API and sign-in; admin visits move to the new one', async () => {
     const { cloud, mails } = makeCloud();
     const { url, owner, tenant } = await workspace(cloud, 'acme');
-    await confirmEmail(owner, url, mails);
     const me = browser(cloud);
     await me.go(`${CONTROL}/auth/github`);
     expect((await me.go(`${CONTROL}/`)).html).toContain('Change address');
@@ -203,16 +191,18 @@ describe('renaming a workspace', () => {
     const admin = await cloud.fetch(new Request('https://acme.parley.test/admin', { headers: { 'sec-fetch-mode': 'navigate' } }));
     expect(admin.headers.get('location')).toBe('https://acme-inc.parley.test/admin');
     const visitor = browser(cloud);
-    const login = await visitor.post('https://acme.parley.test/login', { email: 'olivia@acme.test', password: 'correct horse battery', next: '/connect?x=1' });
+    const handoff = new URL(cloud.handoffUrl(cloud.control.findById(tenant.id)!, cloud.accounts.fromEmail('olivia@acme.test'), '/connect?x=1'));
+    const login = await visitor.go(`https://acme.parley.test${handoff.pathname}${handoff.search}`);
     expect(login.url).toStartWith('https://acme.parley.test/connect');
-    // A form posted from another site still fails the CSRF check.
-    const forged = await cloud.fetch(
-      new Request('https://acme.parley.test/login', { method: 'POST', headers: { origin: 'https://evil.test', 'content-type': 'application/x-www-form-urlencoded' }, body: 'email=x&password=y' }),
-    );
+    // A form posted from the old address passes the CSRF check; one from another site still fails it.
+    const form = { method: 'POST', body: 'action=x', headers: { 'content-type': 'application/x-www-form-urlencoded' } };
+    const fromAlias = await cloud.fetch(new Request('https://acme.parley.test/logout', { ...form, headers: { ...form.headers, origin: 'https://acme.parley.test' } }));
+    expect(fromAlias.status).toBe(302);
+    const forged = await cloud.fetch(new Request('https://acme.parley.test/logout', { ...form, headers: { ...form.headers, origin: 'https://evil.test' } }));
     expect(forged.status).toBe(403);
 
     // Nobody else can take the old address; the owner can take it back.
-    expect(() => cloud.provision({ slug: 'acme', name: 'Squatter' })).toThrow('already exists');
+    expect(() => cloud.provision({ slug: 'acme', name: 'Squatter' }, { email: 'owner@example.com' })).toThrow('already exists');
     expect(cloud.control.slugAvailable('acme', null)).toBe(false);
     expect((await me.post(`${CONTROL}/rename/${tenant.id}`, { slug: 'acme' })).res.status).toBe(200);
     expect(cloud.control.findById(tenant.id)!.slug).toBe('acme');
@@ -223,7 +213,6 @@ describe('renaming a workspace', () => {
     const { cloud, mails } = makeCloud();
     const { url, owner, tenant } = await workspace(cloud, 'acme');
     await workspace(cloud, 'globex', 'someone@else.test');
-    await confirmEmail(owner, url, mails);
     const me = browser(cloud);
     await me.go(`${CONTROL}/auth/github`);
     const taken = await me.post(`${CONTROL}/rename/${tenant.id}`, { slug: 'globex' });

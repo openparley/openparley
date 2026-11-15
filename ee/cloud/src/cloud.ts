@@ -36,6 +36,9 @@ type Server = { requestIP(request: Request): { address: string; family: string; 
  * OpenParley Sync instance with its own SQLite file, picked by hostname. Nothing here touches
  * threads, users or projects; that all stays inside Sync.
  */
+/** Who owns a new workspace: a Cloud account, or an email an operator vouches for. */
+export type Owner = Pick<Account, 'email'> & Partial<Pick<Account, 'name' | 'githubId' | 'githubLogin'>>;
+
 export class Cloud {
   readonly control: ControlStore;
   readonly accounts: AccountStore;
@@ -101,11 +104,11 @@ export class Cloud {
     return renamed;
   }
 
-  /** Creates the workspace and its database. Returns the owner's one-time setup link. */
-  provision(input: NewTenant): { tenant: Tenant; setupUrl: string } {
+  /** Creates the workspace, its database and its owner, who signs in with a Cloud account (GitHub or that email). */
+  provision(input: NewTenant, owner: Owner): Tenant {
     const tenant = this.control.create(input);
-    this.instanceFor(tenant);
-    return { tenant, setupUrl: this.setupUrl(tenant) };
+    this.createOwner(tenant, owner);
+    return tenant;
   }
 
   /** Opens a workspace's database (creating it on first use). */
@@ -114,7 +117,7 @@ export class Cloud {
     if (tenant) this.instanceFor(tenant);
   }
 
-  /** Whether the workspace's owner account exists yet (after which the setup link is useless). */
+  /** Whether the workspace has its owner yet. */
   hasOwner(slug: string): boolean {
     const tenant = this.control.find(slug);
     return !!tenant && this.instanceFor(tenant).repo.hasUsers();
@@ -160,15 +163,6 @@ export class Cloud {
     return `${this.controlUrl()}/renew?token=${this.control.createRenewal(slug, ttlMs)}`;
   }
 
-  /** The link in a free sign-up's confirmation email. Send it only to the address that signed up. */
-  confirmUrl(signupId: string): string {
-    return `${this.controlUrl()}/signup/confirm?signup=${signupId}`;
-  }
-
-  setupUrl(tenant: Tenant): string {
-    return `${this.workspaceUrl(tenant.slug)}/setup?token=${tenant.setupToken}`;
-  }
-
   /**
    * A link that signs `account` in to the workspace at `next`: a single-use assertion valid for a minute,
    * signed with a key only this workspace accepts. The workspace decides which of its users that is.
@@ -188,18 +182,21 @@ export class Cloud {
     return createHmac('sha256', this.control.secret('handoff')).update(`handoff:${tenant.id}`).digest('base64url');
   }
 
-  /** Makes `account` the owner of a workspace that has none yet (signed up while signed in). False if it has one. */
-  createOwner(tenant: Tenant, account: Account): boolean {
+  /**
+   * Makes `owner` the owner of a workspace that has none yet. False if it has one. The email counts as
+   * confirmed (a Cloud account's, or one an operator vouches for), so a Cloud account with it signs in.
+   */
+  createOwner(tenant: Tenant, owner: Owner): boolean {
     const { repo } = this.instanceFor(tenant);
     if (repo.hasUsers()) return false;
     repo.createUser({
-      email: account.email,
-      name: account.name ?? account.githubLogin ?? account.email.split('@')[0]!,
+      email: owner.email,
+      name: owner.name ?? owner.githubLogin ?? owner.email.split('@')[0]!,
       passwordHash: '',
       role: 'owner',
       emailVerified: true,
-      githubId: account.githubId,
-      githubLogin: account.githubLogin,
+      githubId: owner.githubId ?? null,
+      githubLogin: owner.githubLogin ?? null,
     });
     repo.createFirstProject(tenant.name);
     return true;
@@ -262,6 +259,8 @@ export class Cloud {
         notifyQuietMs: this.config.notifyQuietMs,
         mcpUrl: `${this.mcpUrl()}/mcp`,
         mcpTokenPrefix: `${tenant.id}.`,
+        // Everyone signs in with a Cloud account, so one sign-in covers every workspace and agent.
+        passwords: false,
         // GitHub can't call back to every workspace, so its sign-in runs on the control plane, which hands off.
         trustedSignIn: {
           key: this.handoffKey(tenant),

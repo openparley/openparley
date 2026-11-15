@@ -476,16 +476,6 @@ export class ControlStore {
     this.db.query('UPDATE signups SET expires_at = $expiresAt WHERE id = $id').run({ id, expiresAt });
   }
 
-  /** The newest unconfirmed, unexpired free sign-up for an address (support: "I never got the email"). */
-  pendingFreeSignup(slug: string, now = Date.now()): Signup | null {
-    const row = this.db
-      .query<SignupRow, { slug: string; now: number }>(
-        "SELECT * FROM signups WHERE slug = $slug AND plan = 'free' AND tenant_slug IS NULL AND expires_at > $now ORDER BY created_at DESC LIMIT 1",
-      )
-      .get({ slug, now });
-    return row ? toSignup(row) : null;
-  }
-
   completeSignup(id: string, tenantSlug: string): void {
     this.db.query('UPDATE signups SET tenant_slug = $tenantSlug WHERE id = $id').run({ id, tenantSlug });
   }

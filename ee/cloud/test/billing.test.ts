@@ -3,6 +3,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { ACCOUNT_COOKIE } from '../src/account-routes';
 import { Cloud } from '../src/cloud';
 import { loadCloudConfig } from '../src/config';
 import { ControlStore } from '../src/control';
@@ -63,9 +64,10 @@ function setup(options: { env?: Record<string, string>; polarDown?: boolean; mai
   return { cloud, config, mails, checkouts, sessions, customers, dataDir };
 }
 
-/** A browser on cloud.<domain>: keeps its cookies, sends same-origin form posts. */
-function browser(cloud: Cloud) {
+/** A browser on cloud.<domain>, signed in to the Cloud account `as` (null: nobody). Keeps its cookies, sends same-origin form posts. */
+function browser(cloud: Cloud, as: string | null = 'olivia@acme.test') {
   const jar = new Map<string, string>();
+  if (as) jar.set(ACCOUNT_COOKIE, cloud.accounts.createSession(cloud.accounts.fromEmail(as).id));
   const request = async (url: string, init: RequestInit = {}) => {
     const headers = new Headers(init.headers);
     const control = new URL(url).host === `cloud.${DOMAIN}`;
@@ -120,8 +122,8 @@ function subscription(signup: string, overrides: Partial<PolarSubscription> & { 
 }
 
 /** Fills in the sign-up form and follows it to the (fake) Polar checkout. Returns the sign-up id. */
-async function signUp(b: ReturnType<typeof browser>, fields: Partial<Record<'name' | 'slug' | 'email' | 'plan', string>> = {}) {
-  const res = await b.post(`${CONTROL}/signup`, { name: 'Acme', slug: 'acme', email: 'olivia@acme.test', plan: 'team', ...fields });
+async function signUp(b: ReturnType<typeof browser>, fields: Partial<Record<'name' | 'slug' | 'plan', string>> = {}) {
+  const res = await b.post(`${CONTROL}/signup`, { name: 'Acme', slug: 'acme', plan: 'team', ...fields });
   expect(res.status).toBe(303);
   return res;
 }
@@ -167,10 +169,22 @@ describe('sign-up', () => {
     for (const path of ['/terms', '/dpa', '/privacy']) expect(agreement).toContain(`href="https://openparley.test${path}"`);
     expect(page).toContain('href="https://openparley.test/imprint"');
 
-    cloud.provision({ slug: 'acme', name: 'Acme' });
-    const token = cloud.control.find('acme')!.setupToken;
-    const setupPage = await (await cloud.fetch(new Request(`https://acme.${DOMAIN}/setup?token=${token}`))).text();
-    expect(setupPage).toContain('href="https://openparley.test/privacy"');
+    cloud.provision({ slug: 'acme', name: 'Acme' }, { email: 'owner@example.com' });
+    const login = await (await cloud.fetch(new Request(`https://acme.${DOMAIN}/login`))).text();
+    expect(login).toContain('href="https://openparley.test/privacy"');
+  });
+
+  test('without a Cloud account, sign-up starts with signing in, and comes back to the plan', async () => {
+    const { cloud } = setup();
+    const anonymous = browser(cloud, null);
+    const page = await (await anonymous.request(`${CONTROL}/signup?plan=team`)).text();
+    expect(page).toContain('Email me a sign-in link');
+    expect(page).toContain('<input type="hidden" name="next" value="/signup?plan=team"/>');
+    expect(page).not.toContain('name="name"');
+    const res = await anonymous.post(`${CONTROL}/signup`, { name: 'Acme', plan: 'free' });
+    expect(res.status).toBe(303);
+    expect(res.headers.get('location')).toBe('/signup?plan=free');
+    expect(cloud.stats().workspaces).toBe(0);
   });
 
   test('without SITE_URL (development) there are no legal links', async () => {
@@ -178,7 +192,7 @@ describe('sign-up', () => {
     expect(await (await browser(cloud).request(`${CONTROL}/signup`)).text()).not.toContain('By continuing');
   });
 
-  test('form → checkout → webhook → setup link → owner account', async () => {
+  test('form → checkout → webhook → the account owns the workspace', async () => {
     const { cloud, mails, checkouts } = setup();
     const b = browser(cloud);
     expect(await (await b.request(`${CONTROL}/signup`)).text()).toContain('value="free" checked');
@@ -193,8 +207,7 @@ describe('sign-up', () => {
     expect(checkouts[0]!.body.success_url).toBe(`${CONTROL}/signup/done?signup=${signup}`);
 
     // Back from Polar before the webhook has arrived: the page waits.
-    const waiting = await b.request(`${CONTROL}/signup/done?signup=${signup}`);
-    const waitingHtml = await waiting.text();
+    const waitingHtml = await (await b.request(`${CONTROL}/signup/done?signup=${signup}`)).text();
     expect(waitingHtml).toContain('Setting up your workspace');
     expect(waitingHtml).toContain('http-equiv="refresh"');
 
@@ -205,29 +218,18 @@ describe('sign-up', () => {
     expect((await webhook(cloud, 'subscription.active', subscription(signup, { at: T0 + 1 }))).status).toBe(202);
     const tenant = cloud.control.find('acme')!;
     expect(tenant).toMatchObject({ name: 'Acme', status: 'active', plan: 'team', maxMembers: null, maxThreads: null, billingEmail: 'billing@acme.test', polarCustomerId: 'cust-1', polarSubscriptionId: 'sub-1' });
-    const setupUrl = cloud.setupUrl(tenant);
+    expect(cloud.hasOwner('acme')).toBe(true);
     expect(mails).toHaveLength(1);
     expect(mails[0]!.to).toBe('billing@acme.test');
-    expect(mails[0]!.text).toContain(setupUrl);
+    expect(mails[0]!.text).toContain(`${CONTROL}/open/${tenant.id}`);
     expect(mails[0]!.text).toContain('https://sandbox.polar.sh/openparley/portal');
-
-    // The signing-up browser sees the setup link; anyone else with the URL doesn't.
-    expect(await (await b.request(`${CONTROL}/signup/done?signup=${signup}`)).text()).toContain(setupUrl.replace(/&/g, '&amp;'));
-    const stranger = await (await browser(cloud).request(`${CONTROL}/signup/done?signup=${signup}`)).text();
-    expect(stranger).toContain('Payment received');
-    expect(stranger).not.toContain(tenant.setupToken);
-
-    // The link creates the owner, after which the page points to sign-in instead.
-    const owner = await b.post(setupUrl.split('?')[0]!, { token: tenant.setupToken, name: 'Olivia', email: 'olivia@acme.test', password: 'correct horse battery' });
-    expect(owner.status).toBe(302);
-    const after = await (await b.request(`${CONTROL}/signup/done?signup=${signup}`)).text();
-    expect(after).toContain('Sign in at');
-    expect(after).not.toContain(tenant.setupToken);
+    // Opening it goes through the Cloud account, so the page can show the link to anyone.
+    expect(await (await b.request(`${CONTROL}/signup/done?signup=${signup}`)).text()).toContain(`href="/open/${tenant.id}"`);
   });
 
   test('validates the form and keeps a slug reserved while its checkout is open', async () => {
     const { cloud, checkouts } = setup();
-    cloud.provision({ slug: 'taken', name: 'Taken' });
+    cloud.provision({ slug: 'taken', name: 'Taken' }, { email: 'owner@example.com' });
     const b = browser(cloud);
     for (const [fields, message] of [
       [{ slug: 'Not A Slug!' }, 'lowercase letters'],
@@ -235,9 +237,8 @@ describe('sign-up', () => {
       [{ slug: 'mcp' }, 'reserved'],
       [{ slug: 'taken' }, 'already taken'],
       [{ name: '' }, 'Give your workspace a name'],
-      [{ email: 'nope' }, 'valid email'],
     ] as Array<[Record<string, string>, string]>) {
-      const res = await b.post(`${CONTROL}/signup`, { name: 'Acme', slug: 'acme', email: 'o@acme.test', plan: 'team', ...fields });
+      const res = await b.post(`${CONTROL}/signup`, { name: 'Acme', slug: 'acme', plan: 'team', ...fields });
       expect(res.status).toBe(400);
       expect(await res.text()).toContain(message);
     }
@@ -245,7 +246,7 @@ describe('sign-up', () => {
 
     await signUp(b);
     // Someone else can't grab the address while the first checkout is open…
-    const other = await browser(cloud).post(`${CONTROL}/signup`, { name: 'Acme 2', slug: 'acme', email: 'x@x.test', plan: 'team' });
+    const other = await browser(cloud, 'x@x.test').post(`${CONTROL}/signup`, { name: 'Acme 2', slug: 'acme', plan: 'team' });
     expect(other.status).toBe(400);
     // …but the same browser can go back and try again.
     await signUp(b);
@@ -254,7 +255,7 @@ describe('sign-up', () => {
 
   test('a failed checkout shows an error and releases the address', async () => {
     const { cloud } = setup({ polarDown: true });
-    const res = await browser(cloud).post(`${CONTROL}/signup`, { name: 'Acme', slug: 'acme', email: 'o@acme.test', plan: 'team' });
+    const res = await browser(cloud).post(`${CONTROL}/signup`, { name: 'Acme', slug: 'acme', plan: 'team' });
     expect(res.status).toBe(502);
     expect(await res.text()).toContain("start the checkout");
     expect(cloud.control.slugAvailable('acme', null)).toBe(true);
@@ -263,7 +264,7 @@ describe('sign-up', () => {
   test('if the address was taken while paying, the workspace gets the closest free one', async () => {
     const { cloud, checkouts } = setup();
     await signUp(browser(cloud));
-    cloud.provision({ slug: 'acme', name: 'Someone else' });
+    cloud.provision({ slug: 'acme', name: 'Someone else' }, { email: 'owner@example.com' });
     await webhook(cloud, 'subscription.active', subscription(signupIdOf(checkouts[0]!)));
     expect(cloud.control.findBySubscription('sub-1')!.slug).toBe('acme-2');
   });
@@ -456,7 +457,7 @@ describe('paused workspaces (operator only)', () => {
 
   test('people go to its page on the control plane; scripts and API calls get 402; no payment is offered', async () => {
     const { cloud, mails } = setup({ env: { SUPPORT_EMAIL: 'help@parley.test' } });
-    cloud.provision({ slug: 'acme', name: 'Acme', plan: 'free', billingEmail: 'olivia@acme.test' });
+    cloud.provision({ slug: 'acme', name: 'Acme', plan: 'free', billingEmail: 'olivia@acme.test' }, { email: 'owner@example.com' });
     cloud.control.update('acme', { status: 'suspended' });
     for (const headers of [{ 'sec-fetch-mode': 'navigate' }, { accept: 'text/html,application/xhtml+xml' }] as Record<string, string>[]) {
       const res = await navigate(cloud, `https://acme.${DOMAIN}/admin`, headers);
@@ -480,96 +481,44 @@ describe('paused workspaces (operator only)', () => {
 });
 
 describe('free plan', () => {
-  const confirmLinkIn = (text: string) => /(https:\/\/cloud\.parley\.test\/signup\/confirm\?signup=[\w-]+)/.exec(text)![1]!;
-
   async function freeWorkspace(ctx = setup({ env: { SUPPORT_EMAIL: 'help@parley.test' } })) {
     const b = browser(ctx.cloud);
-    await b.post(`${CONTROL}/signup`, { name: 'Acme', slug: 'acme', email: 'olivia@acme.test', plan: 'free' });
-    const link = confirmLinkIn(ctx.mails.at(-1)!.text);
-    await b.post(`${CONTROL}/signup/confirm`, { signup: new URL(link).searchParams.get('signup')! });
-    return { ...ctx, b, link };
+    expect((await b.post(`${CONTROL}/signup`, { name: 'Acme', slug: 'acme', plan: 'free' })).status).toBe(303);
+    return { ...ctx, b };
   }
 
-  test('sign-up confirms the email address, then creates a one-person workspace', async () => {
-    const { cloud, mails, checkouts } = setup();
-    const b = browser(cloud);
-    const res = await b.post(`${CONTROL}/signup`, { name: 'Acme', slug: 'acme', email: 'olivia@acme.test', plan: 'free' });
-    expect(res.status).toBe(200);
-    expect(await res.text()).toContain('Check your email');
-    expect(checkouts).toHaveLength(0);
-    expect(cloud.control.find('acme')).toBeNull();
-    expect(mails).toHaveLength(1);
-    expect(mails[0]!.to).toBe('olivia@acme.test');
-    const link = confirmLinkIn(mails[0]!.text);
-
-    // The address is held for the person who signed up.
-    expect((await browser(cloud).post(`${CONTROL}/signup`, { name: 'X', slug: 'acme', email: 'x@x.test', plan: 'free' })).status).toBe(400);
-
-    // Opening the link (or a mail scanner prefetching it) creates nothing; the button does.
-    const page = await (await b.request(link)).text();
-    expect(page).toContain('Create workspace');
-    expect(cloud.control.find('acme')).toBeNull();
-
-    const signup = new URL(link).searchParams.get('signup')!;
-    const created = await browser(cloud).post(`${CONTROL}/signup/confirm`, { signup });
-    expect(created.status).toBe(303);
+  test('a free workspace exists right away, owned by the Cloud account that signed up', async () => {
+    const { cloud, mails, checkouts, b } = await freeWorkspace(setup());
     const tenant = cloud.control.find('acme')!;
     expect(tenant).toMatchObject({ plan: 'free', maxMembers: 1, maxThreads: null, maxProjects: null, billingEmail: 'olivia@acme.test', polarSubscriptionId: null });
-    expect(created.headers.get('location')).toBe(cloud.setupUrl(tenant));
-
-    // Confirming again doesn't create a second workspace; it points to the same setup link until the owner exists.
-    await browser(cloud).post(`${CONTROL}/signup/confirm`, { signup });
-    expect(cloud.stats().workspaces).toBe(1);
-    expect(await (await b.request(link)).text()).toContain(tenant.setupToken);
-    await b.post(`https://acme.${DOMAIN}/setup`, { token: tenant.setupToken, name: 'Olivia', email: 'olivia@acme.test', password: 'correct horse battery' });
-    const after = await (await b.request(link)).text();
-    expect(after).toContain('Sign in at');
-    expect(after).not.toContain(tenant.setupToken);
+    expect(cloud.hasOwner('acme')).toBe(true);
+    expect(checkouts).toHaveLength(0);
+    expect(mails).toHaveLength(0);
+    // Its first project is already there, named after the workspace.
+    const open = await b.request(`${CONTROL}/open/${tenant.id}`);
+    const landed = await cloud.fetch(new Request(open.headers.get('location')!, { redirect: 'manual' }));
+    const cookie = landed.headers.get('set-cookie')!.split(';')[0]!;
+    const admin = await (await cloud.fetch(new Request(`https://acme.${DOMAIN}/admin`, { headers: { cookie } }))).text();
+    expect(admin).toContain('name="name" value="Acme"');
+    expect(admin).toContain('openparley.js?project=');
   });
 
-  test('confirming creates the Polar customer; an existing customer with that email is reused; Polar being down doesn\'t block sign-up', async () => {
+  test('sign-up creates the Polar customer; an existing customer with that email is reused; Polar being down doesn\'t block sign-up', async () => {
     const ctx = setup();
-    const confirm = async (cloud: Cloud, slug: string, email: string) => {
-      const b = browser(cloud);
-      await b.post(`${CONTROL}/signup`, { name: slug, slug, email, plan: 'free' });
-      const res = await b.post(`${CONTROL}/signup/confirm`, { signup: cloud.control.pendingFreeSignup(slug)!.id });
+    const create = async (cloud: Cloud, slug: string, email: string) => {
+      const res = await browser(cloud, email).post(`${CONTROL}/signup`, { name: slug, slug, plan: 'free' });
       expect(res.status).toBe(303);
       return cloud.control.find(slug)!;
     };
-    expect(await confirm(ctx.cloud, 'acme', 'olivia@acme.test')).toMatchObject({ polarCustomerId: 'cust-1', polarSubscriptionId: null });
+    expect(await create(ctx.cloud, 'acme', 'olivia@acme.test')).toMatchObject({ polarCustomerId: 'cust-1', polarSubscriptionId: null });
     expect(ctx.customers.get('olivia@acme.test')).toMatchObject({ name: 'acme', metadata: { workspace: ctx.cloud.control.find('acme')!.id } });
     // Same person, second workspace: Polar has one customer per email.
-    expect((await confirm(ctx.cloud, 'acme-labs', 'olivia@acme.test')).polarCustomerId).toBe('cust-1');
+    expect((await create(ctx.cloud, 'acme-labs', 'olivia@acme.test')).polarCustomerId).toBe('cust-1');
     expect(ctx.customers.size).toBe(1);
 
-    // Free sign-up only needs the confirmation email; a Polar outage just leaves the customer link empty.
+    // A Polar outage just leaves the customer link empty.
     const down = setup({ polarDown: true });
-    const b = browser(down.cloud);
-    down.cloud.control.createSignup({ slug: 'calm', name: 'Calm', email: 'c@calm.test', plan: 'free', browserHash: 'x', expiresAt: Date.now() + 60_000 });
-    expect((await b.post(`${CONTROL}/signup/confirm`, { signup: down.cloud.control.pendingFreeSignup('calm')!.id })).status).toBe(303);
-    expect(down.cloud.control.find('calm')).toMatchObject({ plan: 'free', polarCustomerId: null });
-  });
-
-  test('confirmation links expire, and only free sign-ups can be confirmed', async () => {
-    const { cloud, checkouts } = setup();
-    const b = browser(cloud);
-    await b.post(`${CONTROL}/signup`, { name: 'Acme', slug: 'acme', email: 'olivia@acme.test', plan: 'free' });
-    const signup = cloud.control.pendingFreeSignup('acme')!;
-    cloud.control.setSignupExpiry(signup.id, Date.now() - 1);
-    expect((await b.request(cloud.confirmUrl(signup.id))).status).toBe(404);
-    expect((await b.post(`${CONTROL}/signup/confirm`, { signup: signup.id })).status).toBe(404);
-    expect(cloud.control.pendingFreeSignup('acme')).toBeNull();
-
-    await signUp(b, { slug: 'paid' });
-    expect((await b.post(`${CONTROL}/signup/confirm`, { signup: signupIdOf(checkouts[0]!) })).status).toBe(404);
-    expect(cloud.stats().workspaces).toBe(0);
-  });
-
-  test('if the confirmation email can\'t be sent, the address is released', async () => {
-    const { cloud } = setup({ mailDown: true });
-    const res = await browser(cloud).post(`${CONTROL}/signup`, { name: 'Acme', slug: 'acme', email: 'o@acme.test', plan: 'free' });
-    expect(res.status).toBe(502);
-    expect(cloud.control.slugAvailable('acme', null)).toBe(true);
+    expect(await create(down.cloud, 'calm', 'c@calm.test')).toMatchObject({ plan: 'free', polarCustomerId: null });
   });
 
   test('the workspace page offers Team with a trial; the billing contact upgrades and the member limit is lifted', async () => {
@@ -610,9 +559,9 @@ describe('free plan', () => {
 
   test('the workspace\'s own admin page links to its plan page', async () => {
     const { cloud, b } = await freeWorkspace();
-    const tenant = cloud.control.find('acme')!;
-    const owner = await b.post(`https://acme.${DOMAIN}/setup`, { token: tenant.setupToken, name: 'Olivia', email: 'olivia@acme.test', password: 'correct horse battery' });
-    const cookie = owner.headers.get('set-cookie')!.split(';')[0]!;
+    const open = await b.request(`${CONTROL}/open/${cloud.control.find('acme')!.id}`);
+    const landed = await cloud.fetch(new Request(open.headers.get('location')!, { redirect: 'manual' }));
+    const cookie = landed.headers.get('set-cookie')!.split(';')[0]!;
     const admin = await (await cloud.fetch(new Request(`https://acme.${DOMAIN}/admin`, { headers: { cookie } }))).text();
     expect(admin).toContain('This workspace is for one person.');
     expect(admin).toContain('Upgrade to invite your team');
@@ -643,20 +592,21 @@ describe('control.db', () => {
 describe('client IP', () => {
   test('workspaces see the real client IP, so one visitor can’t lock out everyone', async () => {
     const { cloud } = setup();
-    cloud.provision({ slug: 'acme', name: 'Acme' });
+    cloud.provision({ slug: 'acme', name: 'Acme' }, { email: 'owner@example.com' });
     const from = (address: string) => ({ requestIP: () => ({ address, family: 'IPv4', port: 1 }) });
-    const redeem = (address: string) =>
+    // Agent registrations are limited per IP; behind Cloud's router that has to be the visitor's IP.
+    const register = (address: string) =>
       cloud.fetch(
-        new Request(`https://acme.${DOMAIN}/invite/bogus`, {
+        new Request(`https://acme.${DOMAIN}/oauth/register`, {
           method: 'POST',
-          headers: { origin: `https://acme.${DOMAIN}`, 'content-type': 'application/x-www-form-urlencoded' },
-          body: 'name=x',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ client_name: 'Agent', redirect_uris: ['http://127.0.0.1:9999/callback'] }),
         }),
         from(address),
       );
-    for (let i = 0; i < 10; i++) expect((await redeem('203.0.113.1')).status).toBe(404);
-    expect((await redeem('203.0.113.1')).status).toBe(429);
-    expect((await redeem('198.51.100.7')).status).toBe(404);
+    for (let i = 0; i < 30; i++) expect((await register('203.0.113.1')).status).toBe(201);
+    expect((await register('203.0.113.1')).status).toBe(429);
+    expect((await register('198.51.100.7')).status).toBe(201);
   });
 });
 
@@ -674,7 +624,7 @@ describe('sign-up with a Cloud account', () => {
     const b = browser(cloud);
     await signIn(ctx, b);
     const page = await (await b.request(`${CONTROL}/signup`)).text();
-    expect(page).toContain('Signed in as <strong>olivia@acme.test</strong>');
+    expect(page).toContain('<span class="muted">olivia@acme.test</span>');
     expect(page).not.toContain('name="email"');
 
     const res = await b.post(`${CONTROL}/signup`, { name: 'Acme Inc.', plan: 'free' });
@@ -696,7 +646,7 @@ describe('sign-up with a Cloud account', () => {
   test('a taken address gets a suffix; a chosen one is checked as typed; reserved names are skipped', async () => {
     const ctx = setup();
     const { cloud } = ctx;
-    cloud.provision({ slug: 'acme', name: 'Acme' });
+    cloud.provision({ slug: 'acme', name: 'Acme' }, { email: 'owner@example.com' });
     const b = browser(cloud);
     expect(await (await b.request(`${CONTROL}/signup/address?name=Acme`)).json()).toMatchObject({ slug: 'acme-2' });
     expect(await (await b.request(`${CONTROL}/signup/address?name=MCP`)).json()).toMatchObject({ slug: 'mcp-2' });

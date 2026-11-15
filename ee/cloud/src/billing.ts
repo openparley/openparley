@@ -1,6 +1,6 @@
 import type { Cloud } from './cloud';
 import type { CloudConfig } from './config';
-import { slugProblem, type Signup, type Tenant } from './control';
+import { slugProblem, type Tenant } from './control';
 import type { Mailer } from './mailer';
 import { isPaidPlanId, isPlanId, planLimits, PLANS, type Plan } from './plans';
 import type { PolarEvent, PolarSubscription } from './polar';
@@ -101,9 +101,9 @@ export class Billing {
     });
     control.completeSignup(signup.id, tenant.slug);
     return async () => {
-      this.cloud.open(tenant.slug);
-      // Signed up while signed in: that account owns it, no setup link.
+      // Sign-up needs a Cloud account, so there is one; a sign-up from before that is left to an operator (`cli owner`).
       if (account) this.cloud.createOwner(tenant, account);
+      else console.error(`${tenant.slug} was paid for without a Cloud account. Give it an owner: cli owner ${tenant.slug} <email>`);
       await this.mailReady(tenant);
     };
   }
@@ -148,22 +148,6 @@ export class Billing {
     });
   }
 
-  /** The link that proves a free sign-up's email address; opening it lets them create the workspace. */
-  async sendSignupConfirmation(signup: Signup): Promise<void> {
-    await this.mailer.send({
-      to: signup.email,
-      replyTo: this.config.supportEmail ?? undefined,
-      subject: `Confirm your OpenParley workspace ${signup.name}`,
-      text: [
-        `To create your free OpenParley workspace "${signup.name}" at ${this.cloud.workspaceUrl(signup.slug)}, open:`,
-        this.cloud.confirmUrl(signup.id),
-        '',
-        `The link works for 24 hours. Free is for one person and their coding agents; when you want your team in, upgrade to ${PLANS.team.name}.`,
-        "If you didn't sign up, ignore this email.",
-      ].join('\n'),
-    });
-  }
-
   /** Emails a link that lets the billing contact upgrade a free workspace. */
   async sendRenewalLink(tenant: Tenant): Promise<void> {
     if (!tenant.billingEmail) throw new Error(`${tenant.slug} has no billing contact.`);
@@ -183,7 +167,6 @@ export class Billing {
 
   private async mailReady(tenant: Tenant) {
     const portal = this.config.polar?.portalUrl;
-    const owned = this.cloud.hasOwner(tenant.slug);
     await this.mailer.send({
       to: tenant.billingEmail!,
       replyTo: this.config.supportEmail ?? undefined,
@@ -191,9 +174,8 @@ export class Billing {
       text: [
         `Your OpenParley workspace "${tenant.name}" is ready at ${this.cloud.workspaceUrl(tenant.slug)}`,
         '',
-        ...(owned
-          ? ['Open it from your OpenParley account:', `${this.cloud.controlUrl()}/open/${tenant.id}`]
-          : ['Create the owner account with this one-time link:', this.cloud.setupUrl(tenant)]),
+        'Open it from your OpenParley account:',
+        `${this.cloud.controlUrl()}/open/${tenant.id}`,
         '',
         ...(portal ? [`Invoices, payment method and cancellation: ${portal}`] : []),
       ].join('\n'),

@@ -1,6 +1,6 @@
 /** @jsxImportSource hono/jsx */
 import { BRAND_FILES } from '@openparley/brand';
-import { emailSchema, hashToken, randomToken, RateLimiter } from '@openparley/sync';
+import { hashToken, randomToken, RateLimiter } from '@openparley/sync';
 import { Hono, type Context } from 'hono';
 import { getConnInfo } from 'hono/bun';
 import { getCookie, setCookie } from 'hono/cookie';
@@ -19,8 +19,6 @@ import { brokerRoutes } from './mcp-broker';
 const SIGNUP_COOKIE = 'openparley_signup';
 /** How long a slug stays reserved if Polar doesn't tell us when the checkout expires. */
 const RESERVATION_MS = 60 * 60 * 1000;
-/** How long a free sign-up's confirmation link works (and holds the address). */
-const CONFIRM_MS = 24 * 60 * 60 * 1000;
 
 type Env = AccountEnv;
 
@@ -35,7 +33,6 @@ interface SignupValues {
   name: string;
   /** Empty: follows the name. */
   slug: string;
-  email: string;
   plan: PlanId;
   /** Where to go once the workspace exists (an agent's sign-in waiting for it). */
   next: string;
@@ -157,7 +154,8 @@ export function controlPlane({ cloud, config, polar }: Options) {
     const next = c.req.query('next') ? safeNext(c.req.query('next')) : '';
     // A GitHub account's username is the first suggestion: a solo developer's workspace is often just theirs.
     const name = account?.githubLogin ?? '';
-    const values = { name, slug: '', email: account?.email ?? '', plan: isPlanId(plan) ? plan : 'free', next };
+    const values = { name, slug: '', plan: isPlanId(plan) ? plan : 'free', next };
+    const back = `/signup?${new URLSearchParams({ plan: values.plan, ...(next && { next }) })}`;
     return c.html(
       <SignupPage
         nonce={c.get('nonce')}
@@ -166,7 +164,8 @@ export function controlPlane({ cloud, config, polar }: Options) {
         values={values}
         preview={name ? addressFor(name, browserHashOf(c)) : ''}
         account={account}
-        githubUrl={config.github && !account ? `/auth/github?${new URLSearchParams({ next: `/signup?${new URLSearchParams({ plan: values.plan, ...(next && { next }) })}` })}` : null}
+        back={back}
+        githubUrl={config.github && !account ? `/auth/github?${new URLSearchParams({ next: back })}` : null}
       />,
     );
   });
@@ -178,13 +177,13 @@ export function controlPlane({ cloud, config, polar }: Options) {
     const values: SignupValues = {
       name: String(form.name ?? '').trim().slice(0, 80),
       slug: String(form.slug ?? '').trim().toLowerCase(),
-      // Signed in: the account's address, which the sign-in already confirmed.
-      email: account ? account.email : String(form.email ?? '').trim(),
       plan: isPlanId(form.plan) ? form.plan : 'free',
       next: form.next ? safeNext(String(form.next)) : '',
     };
+    // A workspace belongs to a Cloud account: that's how its owner (and their agents) sign in.
+    if (!account) return c.redirect(`/signup?${new URLSearchParams({ plan: values.plan, ...(values.next && { next: values.next }) })}`, 303);
     const fail = (error: string, status: 400 | 429 | 502 = 400) =>
-      c.html(<SignupPage nonce={c.get('nonce')} domain={config.domain} siteUrl={config.siteUrl} values={values} preview={values.slug} account={account} githubUrl={null} error={error} />, status);
+      c.html(<SignupPage nonce={c.get('nonce')} domain={config.domain} siteUrl={config.siteUrl} values={values} preview={values.slug} account={account} back="/signup" githubUrl={null} error={error} />, status);
 
     const ip = clientIp(c, config.trustProxy);
     if (signupLimiter.blocked(ip)) return fail('Too many sign-ups from your network. Try again in an hour.', 429);
@@ -198,52 +197,32 @@ export function controlPlane({ cloud, config, polar }: Options) {
     if (!values.slug) values.slug = addressFor(values.name, browserHash);
     const slugError = slugProblem(values.slug);
     if (slugError) return fail(`Workspace address: ${slugError}`);
-    const email = emailSchema.safeParse(values.email);
-    if (!email.success) return fail(email.error.issues[0]!.message);
     if (!cloud.control.slugAvailable(values.slug, browserHash)) return fail(`${values.slug}.${config.domain} is already taken. Pick another address.`);
 
-    const remember = () => setCookie(c, SIGNUP_COOKIE, browserToken, { httpOnly: true, secure, sameSite: 'Lax', path: '/', maxAge: 7 * 24 * 60 * 60 });
-
-    // Signed in and free: nothing to confirm or pay, so the workspace exists right away, with this account as owner.
-    if (account && values.plan === 'free') {
-      const { tenant } = cloud.provision({ slug: values.slug, name: values.name, plan: 'free', ...planLimits(PLANS.free), billingEmail: account.email, verifiedOwnerEmail: account.email });
-      cloud.createOwner(tenant, account);
+    // Free: nothing to pay, so the workspace exists right away, with this account as owner.
+    if (values.plan === 'free') {
+      const tenant = cloud.provision(
+        { slug: values.slug, name: values.name, plan: 'free', ...planLimits(PLANS.free), billingEmail: account.email, verifiedOwnerEmail: account.email },
+        account,
+      );
       await ensurePolarCustomer(tenant, account.email);
       return c.redirect(values.next || `/open/${tenant.id}`, 303);
-    }
-
-    // Free: no payment, so the emailed link is what proves the address before anything is created.
-    if (values.plan === 'free') {
-      const signup = cloud.control.createSignup({ name: values.name, slug: values.slug, plan: values.plan, email: email.data, browserHash, expiresAt: Date.now() + CONFIRM_MS });
-      try {
-        await cloud.billing.sendSignupConfirmation(signup);
-      } catch (error) {
-        console.error(error);
-        cloud.control.setSignupExpiry(signup.id, 0);
-        return fail("We couldn't send the confirmation email. Please try again in a minute.", 502);
-      }
-      remember();
-      return c.html(
-        <Message title="Check your email">
-          We've sent a link to {email.data}. Open it to create {values.name} at {values.slug}.{config.domain}. It works for 24 hours.
-        </Message>,
-      );
     }
 
     const signup = cloud.control.createSignup({
       name: values.name,
       slug: values.slug,
       plan: values.plan,
-      email: email.data,
+      email: account.email,
       browserHash,
       expiresAt: Date.now() + RESERVATION_MS,
-      accountId: account?.id ?? null,
+      accountId: account.id,
     });
     let checkout;
     try {
       checkout = await polar.createCheckout({
         productId: config.polar.products[values.plan],
-        email: email.data,
+        email: account.email,
         successUrl: `${base}/signup/done?signup=${signup.id}`,
         returnUrl: `${base}/signup?plan=${values.plan}`,
         metadata: { signup: signup.id, slug: values.slug },
@@ -254,44 +233,8 @@ export function controlPlane({ cloud, config, polar }: Options) {
       return fail("We couldn't start the checkout. Please try again in a minute.", 502);
     }
     if (Number.isFinite(checkout.expiresAt)) cloud.control.setSignupExpiry(signup.id, checkout.expiresAt);
-    remember();
+    setCookie(c, SIGNUP_COOKIE, browserToken, { httpOnly: true, secure, sameSite: 'Lax', path: '/', maxAge: 7 * 24 * 60 * 60 });
     return c.redirect(checkout.url, 303);
-  });
-
-  // --- free sign-up confirmation -------------------------------------------
-  // Opening the link changes nothing (mail scanners prefetch links); only the button below does.
-
-  const freeSignup = (id: string | undefined) => {
-    const signup = id ? cloud.control.findSignup(id) : null;
-    if (!signup || signup.plan !== 'free') return null;
-    if (!signup.tenantSlug && signup.expiresAt <= Date.now()) return null;
-    return signup;
-  };
-  app.get('/signup/confirm', (c) => {
-    const signup = freeSignup(c.req.query('signup'));
-    if (!signup) return c.html(<ConfirmExpired />, 404);
-    if (signup.tenantSlug) return c.html(<CreatedPage cloud={cloud} slug={signup.tenantSlug} />);
-    return c.html(<ConfirmPage signup={signup} domain={config.domain} />);
-  });
-
-  app.post('/signup/confirm', async (c) => {
-    const form = await c.req.parseBody();
-    const signup = freeSignup(String(form.signup ?? ''));
-    if (!signup) return c.html(<ConfirmExpired />, 404);
-    if (signup.tenantSlug) return c.html(<CreatedPage cloud={cloud} slug={signup.tenantSlug} />);
-    const { tenant, setupUrl } = cloud.provision({
-      // The address was reserved for this sign-up, but an operator may have created it by hand since.
-      slug: freeSlug(signup.slug, (slug) => !cloud.control.find(slug)),
-      name: signup.name,
-      plan: 'free',
-      ...planLimits(PLANS.free),
-      billingEmail: signup.email,
-      // The link that got them here was sent to this address.
-      verifiedOwnerEmail: signup.email,
-    });
-    cloud.control.completeSignup(signup.id, tenant.slug);
-    await ensurePolarCustomer(tenant, signup.email);
-    return c.redirect(setupUrl, 303);
   });
 
   /** Best effort: free workspaces appear in Polar, and a later upgrade checks out as this customer. */
@@ -308,11 +251,6 @@ export function controlPlane({ cloud, config, polar }: Options) {
   app.get('/signup/done', (c) => {
     const signup = cloud.control.findSignup(c.req.query('signup') ?? '');
     if (!signup) return c.html(<Message title="Sign-up not found">This link doesn't belong to a sign-up. Start again from the sign-up page.</Message>, 404);
-    const cookie = getCookie(c, SIGNUP_COOKIE);
-    // The setup link creates the owner account, so only the browser that signed up gets to see it.
-    if (!cookie || hashToken(cookie) !== signup.browserHash) {
-      return c.html(<Message title="Payment received">We've emailed the link to set up your workspace to the address you signed up with.</Message>);
-    }
     return c.html(<DonePage signup={signup} cloud={cloud} />);
   });
 
@@ -473,36 +411,53 @@ function SignupPage(props: {
   /** The address the name currently gives. */
   preview: string;
   account: Account | null;
+  /** Where signing in comes back to. */
+  back: string;
   /** "Continue with GitHub" for people who aren't signed in. */
   githubUrl: string | null;
   error?: string;
 }) {
-  const { nonce, domain, siteUrl, values, preview, account, githubUrl, error } = props;
+  const { nonce, domain, siteUrl, values, preview, account, back, githubUrl, error } = props;
+  if (!account) {
+    return (
+      <Page title="Start your workspace" siteUrl={siteUrl}>
+        <h1>Start your OpenParley workspace</h1>
+        <p>First, sign in. One account for all your workspaces and your coding agents, without a password.</p>
+        <div class="box">
+          {githubUrl && (
+            <>
+              <a class="button github" style="margin:0" href={githubUrl}>
+                Continue with GitHub
+              </a>
+              <p class="muted" style="margin:8px 0 0">
+                We read your name, verified email and public profile. Nothing from your repositories.
+              </p>
+              <p class="or">or</p>
+            </>
+          )}
+          <form method="post" action="/login/email">
+            <input type="hidden" name="next" value={back} />
+            <label for="email">Email</label>
+            <input id="email" name="email" type="email" required autocomplete="email" />
+            <button type="submit" class="secondary">
+              Email me a sign-in link
+            </button>
+          </form>
+        </div>
+        <p class="muted">
+          Already have a workspace? <a href="/login">Sign in</a>.
+        </p>
+      </Page>
+    );
+  }
   return (
-    <Page title="Start your workspace" siteUrl={siteUrl} aside={account ? <span class="muted">{account.githubLogin ?? account.email}</span> : undefined}>
+    <Page title="Start your workspace" siteUrl={siteUrl} aside={<span class="muted">{account.githubLogin ?? account.email}</span>}>
       <h1>Start your OpenParley workspace</h1>
       {error && (
         <p class="error" role="alert">
           {error}
         </p>
       )}
-      {account && (
-        <p class="ok">
-          Signed in as <strong>{account.githubLogin ?? account.email}</strong>
-          {account.githubLogin ? ` (${account.email})` : ''}. No password and no confirmation email needed.
-        </p>
-      )}
-      {githubUrl && (
-        <div class="box">
-          <a class="button github" style="margin:0" href={githubUrl}>
-            Continue with GitHub
-          </a>
-          <p class="muted" style="margin:8px 0 0">
-            We read your name, verified email and public profile. Nothing from your repositories.
-          </p>
-        </div>
-      )}
-      {githubUrl && <p class="or">or with your email</p>}
       <form method="post" action="/signup" class="box">
         {values.next && <input type="hidden" name="next" value={values.next} />}
         <label for="name">Company or project name</label>
@@ -518,15 +473,9 @@ function SignupPage(props: {
             <span class="muted">.{domain}</span>
           </div>
           <p class="muted" style="margin:4px 0 0">
-            Letters, digits and dashes. It's in your script tag and your agents' settings, so pick one you'll keep. Leave it empty to follow the name.
+            Letters, digits and dashes. It's in your script tag, so pick one you'll keep. Leave it empty to follow the name.
           </p>
         </details>
-        {!account && (
-          <>
-            <label for="email">Your email</label>
-            <input id="email" name="email" type="email" required autocomplete="email" value={values.email} />
-          </>
-        )}
         <fieldset>
           <legend>Plan</legend>
           {Object.values(PLANS).map((plan) => (
@@ -542,18 +491,11 @@ function SignupPage(props: {
             <a href={`${siteUrl}/privacy`}>privacy policy</a> explains what we do with your details.
           </p>
         )}
-        <button type="submit">{account ? 'Create workspace' : 'Continue'}</button>
+        <button type="submit">Create workspace</button>
       </form>
       <p class="muted">
-        {account
-          ? `Free: your workspace is ready right away. ${PLANS.team.name}: you start the ${TRIAL_DAYS}-day trial through Polar, our merchant of record.`
-          : `Free: we email you a link to confirm your address and create the workspace. ${PLANS.team.name}: you start the ${TRIAL_DAYS}-day trial through Polar, our merchant of record, and then get a link to create your owner account, on screen and by email.`}
+        Free: your workspace is ready right away. {PLANS.team.name}: you start the {TRIAL_DAYS}-day trial through Polar, our merchant of record.
       </p>
-      {!account && (
-        <p class="muted">
-          Already have an account? <a href="/login">Sign in</a>.
-        </p>
-      )}
       <script nonce={nonce} dangerouslySetInnerHTML={{ __html: SLUG_SCRIPT }} />
     </Page>
   );
@@ -566,86 +508,18 @@ function DonePage({ signup, cloud }: { signup: Signup; cloud: Cloud }) {
       <Page title="Setting up your workspace" head={<meta http-equiv="refresh" content="2" />}>
         <h1>Setting up your workspace…</h1>
         <p>Thanks for subscribing. This page refreshes on its own when {signup.name} is ready, usually within seconds.</p>
-        <p class="muted">We'll also email the setup link to {signup.email}.</p>
       </Page>
-    );
-  }
-  const workspace = cloud.workspaceUrl(tenant.slug);
-  if (signup.accountId) {
-    return (
-      <Page title="Your workspace is ready">
-        <h1>Your workspace is ready</h1>
-        <p>
-          <strong>{tenant.name}</strong> lives at <code>{workspace}</code>.
-        </p>
-        <a class="button" href={`/open/${tenant.id}`}>
-          Open {tenant.name}
-        </a>
-      </Page>
-    );
-  }
-  if (cloud.hasOwner(tenant.slug)) {
-    return (
-      <Message title="Your workspace is ready">
-        Sign in at <a href={`${workspace}/admin`}>{workspace}</a>.
-      </Message>
     );
   }
   return (
     <Page title="Your workspace is ready">
       <h1>Your workspace is ready</h1>
       <p>
-        <strong>{tenant.name}</strong> lives at <code>{workspace}</code>.
+        <strong>{tenant.name}</strong> lives at <code>{cloud.workspaceUrl(tenant.slug)}</code>.
         {tenant.slug !== signup.slug && ` (${signup.slug} was taken while you were paying, so we picked the closest free address.)`}
       </p>
-      <a class="button" href={cloud.setupUrl(tenant)}>
-        Create your owner account
-      </a>
-      <p class="muted">This link works once. We've also emailed it to {signup.email}.</p>
-    </Page>
-  );
-}
-
-function ConfirmPage({ signup, domain }: { signup: Signup; domain: string }) {
-  return (
-    <Page title="Create your workspace">
-      <h1>Create {signup.name}</h1>
-      <form method="post" action="/signup/confirm" class="box">
-        <input type="hidden" name="signup" value={signup.id} />
-        <p style="margin:0">
-          Your address is confirmed. Your free workspace will live at <code>{signup.slug}.{domain}</code>: for you and your coding agents,
-          with unlimited threads.
-        </p>
-        <button type="submit">Create workspace</button>
-      </form>
-      <p class="muted">Next you create your owner account and add your site.</p>
-    </Page>
-  );
-}
-
-function ConfirmExpired() {
-  return <Message title="Link expired">This confirmation link is invalid or has expired. Sign up again to get a new one.</Message>;
-}
-
-/** A confirmation link opened again after the workspace exists. */
-function CreatedPage({ cloud, slug }: { cloud: Cloud; slug: string }) {
-  const tenant = cloud.control.find(slug);
-  const workspace = cloud.workspaceUrl(slug);
-  if (!tenant || cloud.hasOwner(slug)) {
-    return (
-      <Message title="Your workspace is ready">
-        Sign in at <a href={`${workspace}/admin`}>{workspace}</a>.
-      </Message>
-    );
-  }
-  return (
-    <Page title="Your workspace is ready">
-      <h1>Your workspace is ready</h1>
-      <p>
-        <strong>{tenant.name}</strong> lives at <code>{workspace}</code>.
-      </p>
-      <a class="button" href={cloud.setupUrl(tenant)}>
-        Create your owner account
+      <a class="button" href={`/open/${tenant.id}`}>
+        Open {tenant.name}
       </a>
     </Page>
   );
