@@ -306,7 +306,7 @@ describe('subscription lifecycle', () => {
     await webhook(cloud, 'subscription.canceled', subscription(signup, { cancel_at_period_end: true, at: T0 + 1000 } as any));
     expect(plan()).toBe('team');
     await webhook(cloud, 'subscription.revoked', subscription(signup, { status: 'canceled', at: T0 + 2000 }));
-    expect(cloud.control.find('acme')).toMatchObject({ status: 'active', plan: 'free', maxMembers: 1, maxThreads: null, suspendedAt: null, polarSubscriptionId: 'sub-1' });
+    expect(cloud.control.find('acme')).toMatchObject({ status: 'active', plan: 'free', maxMembers: 2, maxThreads: null, suspendedAt: null, polarSubscriptionId: 'sub-1' });
     expect(await health(cloud)).toBe(200);
     const mail = mails.at(-1)!;
     expect(mail).toMatchObject({ to: 'billing@acme.test', replyTo: 'help@parley.test', subject: 'Your OpenParley workspace Acme is now on the free plan' });
@@ -490,7 +490,7 @@ describe('free plan', () => {
   test('a free workspace exists right away, owned by the Cloud account that signed up', async () => {
     const { cloud, mails, checkouts, b } = await freeWorkspace(setup());
     const tenant = cloud.control.find('acme')!;
-    expect(tenant).toMatchObject({ plan: 'free', maxMembers: 1, maxThreads: null, maxProjects: null, billingEmail: 'olivia@acme.test', polarSubscriptionId: null });
+    expect(tenant).toMatchObject({ plan: 'free', maxMembers: 2, maxThreads: null, maxProjects: null, billingEmail: 'olivia@acme.test', polarSubscriptionId: null });
     expect(cloud.hasOwner('acme')).toBe(true);
     expect(checkouts).toHaveLength(0);
     expect(mails).toHaveLength(0);
@@ -525,7 +525,7 @@ describe('free plan', () => {
     const { cloud, b, mails, checkouts } = await freeWorkspace();
     const page = await (await b.request(`${CONTROL}/workspaces/acme`)).text();
     expect(page).toContain('Acme is on the free plan');
-    expect(page).toContain('Free is for one person');
+    expect(page).toContain('Free is for you and one teammate');
     expect(page).toContain('free for 31 days, then $19/month');
     expect(page).toContain('Email an upgrade link to o•••@acme.test');
 
@@ -562,10 +562,14 @@ describe('free plan', () => {
     const open = await b.request(`${CONTROL}/open/${cloud.control.find('acme')!.id}`);
     const landed = await cloud.fetch(new Request(open.headers.get('location')!, { redirect: 'manual' }));
     const cookie = landed.headers.get('set-cookie')!.split(';')[0]!;
-    const admin = await (await cloud.fetch(new Request(`https://acme.${DOMAIN}/admin`, { headers: { cookie } }))).text();
-    expect(admin).toContain('This workspace is for one person.');
-    expect(admin).toContain('Upgrade to invite your team');
-    expect(admin).toContain(`href="${CONTROL}/workspaces/acme"`);
+    const workspace = (path: string, init: RequestInit = {}) =>
+      cloud.fetch(new Request(`https://acme.${DOMAIN}${path}`, { ...init, headers: { cookie, origin: `https://acme.${DOMAIN}`, ...init.headers } }));
+    // Free has room for one teammate: the invite form is there.
+    expect(await (await workspace('/admin')).text()).toContain('action="/admin/invites"');
+    await workspace('/admin/invites', { method: 'POST', body: new URLSearchParams({ role: 'member' }), headers: { 'content-type': 'application/x-www-form-urlencoded' } });
+    const full = await (await workspace('/admin')).text();
+    expect(full).toContain('All 2 seats are in use, counting pending invites.');
+    expect(full).toContain(`<a href="${CONTROL}/workspaces/acme">Add more seats</a>`);
   });
 });
 
@@ -586,6 +590,23 @@ describe('control.db', () => {
     control.update('acme', { status: 'suspended' });
     expect(control.find('acme')!.suspendedAt).toBeNumber();
     control.close();
+  });
+
+  test('free workspaces from when Free was one person get the second seat', () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'openparley-control-'));
+    const control = new ControlStore(dataDir);
+    control.create({ slug: 'solo', name: 'Solo', plan: 'free', maxMembers: 1 });
+    control.create({ slug: 'custom', name: 'Custom', maxMembers: 1 });
+    const db = new Database(join(dataDir, 'control.db'));
+    const { user_version } = db.query<{ user_version: number }, []>('PRAGMA user_version').get()!;
+    db.exec(`PRAGMA user_version = ${user_version - 1}`);
+    db.close();
+    control.close();
+    const reopened = new ControlStore(dataDir);
+    expect(reopened.find('solo')!.maxMembers).toBe(2);
+    // Only the Free plan changed: an operator's own limit stays.
+    expect(reopened.find('custom')!.maxMembers).toBe(1);
+    reopened.close();
   });
 });
 

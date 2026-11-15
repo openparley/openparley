@@ -222,6 +222,9 @@ const MIGRATIONS = [
     expires_at INTEGER NOT NULL
   );
   `,
+  `
+  UPDATE tenants SET max_members = 2 WHERE plan = 'free' AND max_members = 1;
+  `,
 ];
 
 interface Row {

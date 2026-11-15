@@ -555,7 +555,7 @@ function WorkspacePage(props: {
         <h1>{tenant.name} is on the free plan</h1>
         {tenant.polarSubscriptionId && <p>Its {PLANS.team.name} subscription has ended. Nothing was deleted.</p>}
         <p>
-          Free is for one person and their coding agents, with unlimited threads. To invite your team to <code>{workspace}</code>, upgrade to{' '}
+          Free is for you and one teammate, plus your coding agents, with unlimited threads. To invite more of your team to <code>{workspace}</code>, upgrade to{' '}
           {PLANS.team.name}.
           {over && ` It has ${membersUsed} members now, so nobody can start a new thread until it upgrades; replies and everything else still work.`}
         </p>

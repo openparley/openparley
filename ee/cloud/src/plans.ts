@@ -21,8 +21,9 @@ export const PLANS: Record<PlanId, Plan> = {
     id: 'free',
     name: 'Free',
     price: '$0',
-    summary: 'For one person and their agents. Unlimited threads and projects.',
-    maxMembers: 1,
+    summary: 'For you and one teammate, plus your agents. Unlimited threads and projects.',
+    // Two, not one: the first reviewer (a PM, a designer) shouldn't need a checkout. Team is for the whole team.
+    maxMembers: 2,
     maxProjects: null,
     maxThreads: null,
   },

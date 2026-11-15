@@ -1,6 +1,6 @@
 # OpenParley
 
-> OpenParley puts conversations on the elements of a live website. People press C, click an element and write; teammates reply in the thread, and a coding agent reads the thread over MCP (page URL, CSS selector, element text and the conversation), changes the code and replies. Workspaces are hosted at cloud.openparley.dev (free for one person and their agents) or self-hosted.
+> OpenParley puts conversations on the elements of a live website. People press C, click an element and write; teammates reply in the thread, and a coding agent reads the thread over MCP (page URL, CSS selector, element text and the conversation), changes the code and replies. Workspaces are hosted at cloud.openparley.dev (free for two people and their agents) or self-hosted.
 
 Instructions for coding agents:
 
@@ -17,5 +17,5 @@ Instructions for coding agents:
 ## Optional
 
 - [Everything in one file](https://openparley.dev/llms-full.txt): the docs and the setup prompt
-- [Pricing](https://openparley.dev/#pricing): Free ($0, one person and their agents, unlimited threads), Team ($19/month, unlimited members), self-hosting free
+- [Pricing](https://openparley.dev/#pricing): Free ($0, two people and their agents, unlimited threads), Team ($19/month, unlimited members), self-hosting free
 - [Create a workspace](https://cloud.openparley.dev/signup)

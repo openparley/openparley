@@ -194,8 +194,8 @@ export class Billing {
         `The subscription for "${tenant.name}" (${this.cloud.workspaceUrl(tenant.slug)}) has ended, so the workspace is on the Free plan now.`,
         'Nothing is deleted: all threads, projects and members stay, and everyone can keep replying and resolving.',
         members > free
-          ? `Free is for one person and this workspace has ${members} members, so nobody can start new threads until it upgrades or members are removed.`
-          : 'Free is for one person; inviting someone needs Team again.',
+          ? `Free is for ${free} people and this workspace has ${members} members, so nobody can start new threads until it upgrades or members are removed.`
+          : `Free is for ${free} people; inviting more needs Team again.`,
         '',
         'To upgrade again, open:',
         this.cloud.renewalUrl(tenant.slug, ENDED_EMAIL_LINK_MS),
