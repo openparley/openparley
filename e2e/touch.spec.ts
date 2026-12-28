@@ -167,6 +167,7 @@ test.describe('a mouse on a narrow window', () => {
 
   test('still picks on the first click, and shows desktop hints in a sheet', async ({ page }) => {
     await page.goto('/');
+    await expect(page.getByRole('button', { name: /^Show threads/ })).toBeVisible();
     await page.keyboard.press('c');
     await expect(page.getByText('Click an element to start a thread · Esc to cancel')).toBeVisible();
     await page.locator('.price').click();
