@@ -1,6 +1,6 @@
 import { createHmac } from 'node:crypto';
 import { join } from 'node:path';
-import { openInstance, signAssertion, type Instance } from '@openparley/sync';
+import { openInstance, signAssertion, type Instance, type User } from '@openparley/sync';
 import { AccountStore, type Account } from './accounts';
 import { Billing } from './billing';
 import { controlPlane } from './control-plane';
@@ -200,6 +200,12 @@ export class Cloud {
     });
     repo.createFirstProject(tenant.name);
     return true;
+  }
+
+  /** Operator only: makes `email` an owner, also next to an existing one. Returns their role before, null if they weren't a member. */
+  makeOwner(tenant: Tenant, email: string): User['role'] | null {
+    if (this.createOwner(tenant, { email })) return null;
+    return this.instanceFor(tenant).repo.makeOwner(email);
   }
 
   /** Mirrors member lists of workspaces that were never mirrored (once, after an upgrade). Opens them one by one. */

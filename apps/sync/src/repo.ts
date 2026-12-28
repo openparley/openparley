@@ -353,6 +353,23 @@ export class Repo {
     this.membersChanged();
   }
 
+  /**
+   * For operators only, who vouch for the address: makes whoever has `email` an owner with a confirmed
+   * email, adding them (or bringing them back) when needed. Returns their role before, null if they had none.
+   */
+  makeOwner(email: string): Role | null {
+    const row = this.db.query<UserRow & { removed_at: number | null }, { email: string }>('SELECT * FROM users WHERE email = $email').get({ email });
+    if (!row) {
+      this.createUser({ email, name: email.split('@')[0]!, passwordHash: '', role: 'owner', emailVerified: true });
+      return null;
+    }
+    this.db
+      .query("UPDATE users SET role = 'owner', removed_at = NULL, email_verified_at = COALESCE(email_verified_at, $now) WHERE id = $id")
+      .run({ id: row.id, now: Date.now() });
+    this.membersChanged();
+    return row.removed_at === null ? row.role : null;
+  }
+
   /** Removed users keep their name on past comments but can no longer sign in. */
   removeUser(userId: string): void {
     this.db.transaction(() => {

@@ -4,9 +4,10 @@
 //   bun ee/cloud/src/cli.ts list
 //   bun ee/cloud/src/cli.ts suspend acme | resume acme
 //   bun ee/cloud/src/cli.ts limits acme --members 25 [--projects none] [--threads none]
-//   bun ee/cloud/src/cli.ts owner acme olivia@acme.test   (a workspace without an owner; they sign in with a Cloud account for that email)
+//   bun ee/cloud/src/cli.ts owner acme olivia@acme.test   (makes them an owner and confirms their email, also next to an existing owner; they sign in with a Cloud account for that email)
 //   bun ee/cloud/src/cli.ts upgrade-link acme   (a free workspace's 24-hour upgrade link; send it only to the billing contact)
 import { parseArgs } from 'node:util';
+import { emailSchema } from '@openparley/sync';
 import { REQUESTED_RENEWAL_MS } from './billing';
 import { Cloud } from './cloud';
 import { loadCloudConfig } from './config';
@@ -55,9 +56,12 @@ try {
       break;
     case 'owner': {
       const tenant = slug ? cloud.control.find(slug) : null;
-      const email = positionals[2];
-      if (!tenant || !email) throw new Error('Usage: owner <slug> <email>');
-      console.log(cloud.createOwner(tenant, { email }) ? `${email} owns ${slug}; they sign in at ${cloud.controlUrl()}/login.` : `${slug} already has an owner.`);
+      const email = emailSchema.safeParse(positionals[2]).data;
+      if (!slug || !email) throw new Error('Usage: owner <slug> <email>');
+      if (!tenant) throw new Error(`No workspace ${slug}`);
+      const before = cloud.makeOwner(tenant, email);
+      const change = before === 'owner' ? 'was already an owner, and their email is confirmed' : before ? `is now an owner (was ${before})` : 'was added as an owner';
+      console.log(`${email} ${change}. They sign in at ${cloud.controlUrl()}/login with GitHub or an emailed link.`);
       break;
     }
     case 'upgrade-link': {

@@ -95,6 +95,36 @@ describe('Cloud accounts', () => {
     expect(cloud.accounts.memberships(cloud.accounts.findByEmail('olivia@acme.test')!)).toHaveLength(1);
   });
 
+  test('an operator makes someone owner before they ever signed in, next to the existing owner', async () => {
+    const { cloud } = makeCloud();
+    const { tenant, url } = await workspace(cloud, 'acme', 'someone@else.test');
+    expect(cloud.makeOwner(tenant, 'olivia@acme.test')).toBeNull();
+    const me = browser(cloud);
+    expect((await me.go(`${CONTROL}/auth/github`)).html).toContain('acme.parley.test · owner');
+    expect((await me.go(`${CONTROL}/open/${tenant.id}`)).url).toBe(`${url}/admin`);
+    expect(cloud.workspaceRepo(tenant).findActiveUserByEmail('someone@else.test')!.role).toBe('owner');
+  });
+
+  test('making someone owner confirms an unconfirmed email, and keeps or restores their account', async () => {
+    const { cloud } = makeCloud();
+    const { tenant } = await workspace(cloud, 'acme', 'someone@else.test');
+    const repo = cloud.workspaceRepo(tenant);
+    const olivia = repo.createUser({ email: 'olivia@acme.test', name: 'Olivia', passwordHash: '', role: 'member' });
+    const me = browser(cloud);
+    await me.go(`${CONTROL}/auth/github`);
+    expect((await me.go(`${CONTROL}/open/${tenant.id}`)).res.status).toBe(403);
+
+    expect(cloud.makeOwner(tenant, 'Olivia@acme.test')).toBe('member');
+    expect((await me.go(`${CONTROL}/open/${tenant.id}`)).res.status).toBe(200);
+    expect(cloud.makeOwner(tenant, 'olivia@acme.test')).toBe('owner');
+    expect(repo.findActiveUserByEmail('olivia@acme.test')).toMatchObject({ id: olivia.id, role: 'owner', emailVerified: true });
+
+    const mia = repo.createUser({ email: 'mia@acme.test', name: 'Mia', passwordHash: '', role: 'member' });
+    repo.removeUser(mia.id);
+    expect(cloud.makeOwner(tenant, 'mia@acme.test')).toBeNull();
+    expect(repo.findActiveUserByEmail('mia@acme.test')).toMatchObject({ id: mia.id, role: 'owner' });
+  });
+
   test('opening a workspace you are not in: the workspace says so', async () => {
     const { cloud } = makeCloud();
     const { tenant } = await workspace(cloud, 'acme', 'someone@else.test');
