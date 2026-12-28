@@ -58,13 +58,13 @@ test('over the member limit (e.g. after a downgrade) nobody starts threads, but 
 test('no limits means no counters; a one-person workspace says so instead of offering an invite form', async () => {
   const { owner } = harness();
   const { b } = await owner();
-  const html = await (await b.request('/admin')).text();
+  const html = await (await b.request('/admin?show=all')).text();
   expect(html).not.toContain('seats');
   expect(html).not.toContain('threads used');
 
   const solo = harness({ env: { MAX_MEMBERS: '1', LIMITS_URL: 'https://host.example/plans' } });
-  const page = await (await (await solo.owner()).b.request('/admin')).text();
-  expect(page).toContain('This workspace is for one person. <a href="https://host.example/plans">Upgrade to invite your team</a>');
+  const page = await (await (await solo.owner()).b.request('/admin?show=all')).text();
+  expect(page).toContain('This workspace is for one person. <a href="https://host.example/plans">Upgrade to invite more teammates</a>');
   expect(page).not.toContain('action="/admin/invites"');
 });
 
@@ -84,7 +84,7 @@ test('thread limit counts threads ever created and never blocks replies', async 
 
   expect((await call('DELETE', `/threads/${thread.id}`)).status).toBe(204);
   expect((await create('after delete')).status).toBe(403);
-  expect(await (await b.request('/admin')).text()).toContain('2 of 2 threads used');
+  expect(await (await b.request('/admin?show=all')).text()).toContain('2 of 2 threads used');
 });
 
 test('LIMITS_URL is linked next to the thread counter', async () => {
@@ -92,27 +92,7 @@ test('LIMITS_URL is linked next to the thread counter', async () => {
   expect(() => loadConfig({ LIMITS_URL: 'not a url' })).toThrow();
   const { owner } = harness({ env: { MAX_THREADS: '5', LIMITS_URL: 'https://host.example/plans' } });
   const { b } = await owner();
-  expect(await (await b.request('/admin')).text()).toContain('<a href="https://host.example/plans">Plans</a>');
-});
-
-test('the thread counter starts at the existing number of threads', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'openparley-counter-'));
-  const path = join(dir, 'old.db');
-  const db = openDatabase(path);
-  db.exec(`INSERT INTO users (id, email, name, password_hash, role, created_at) VALUES ('u', 'a@b.c', 'A', 'x', 'owner', 0);
-    INSERT INTO projects (id, name, origins, created_at) VALUES ('p', 'P', '[]', 0);
-    INSERT INTO threads (id, project_id, page, anchor, status, status_at, author_id, created_at) VALUES ('t1', 'p', '/', '{}', 'open', 0, 'u', 0), ('t2', 'p', '/', '{}', 'open', 0, 'u', 0);
-    DROP INDEX threads_environment; ALTER TABLE threads DROP COLUMN search; ALTER TABLE threads DROP COLUMN hash;
-    DROP TABLE signin_codes; DROP TABLE site_requests; ALTER TABLE projects DROP COLUMN production;
-    DROP TABLE email_confirmations; DROP TABLE used_assertions; DROP INDEX users_github;
-    ALTER TABLE users DROP COLUMN email_verified_at; ALTER TABLE users DROP COLUMN github_id; ALTER TABLE users DROP COLUMN github_login;
-    DROP INDEX users_handle; ALTER TABLE users DROP COLUMN handle;
-    DROP TABLE notifications; DROP TABLE notification_channels; DROP TABLE notification_project_levels; DROP TABLE notification_settings;
-    DROP TABLE counters; DROP TABLE oauth_codes; DROP TABLE agent_tokens; DROP TABLE oauth_clients; ALTER TABLE comments DROP COLUMN agent; ALTER TABLE threads DROP COLUMN environment; ALTER TABLE threads DROP COLUMN revision; ALTER TABLE invites DROP COLUMN email; PRAGMA user_version = 1;`);
-  db.close();
-  const reopened = openDatabase(path);
-  expect(reopened.query<{ value: number }, []>("SELECT value FROM counters WHERE name = 'threads_created'").get()!.value).toBe(2);
-  reopened.close();
+  expect(await (await b.request('/admin?show=all')).text()).toContain('<a href="https://host.example/plans">Plans</a>');
 });
 
 test('openInstance migrates its database and close() releases it', async () => {

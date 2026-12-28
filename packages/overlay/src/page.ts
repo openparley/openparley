@@ -46,7 +46,7 @@ export function currentPage(): PageRef {
   return { page: pageKey(), ...(search && { search }), ...(hash && { hash }) };
 }
 
-/** `?id=2#/specs`, or '' for the bare path (and for threads from before variants were recorded). */
+/** `?id=2#/specs`, or '' for the bare path. */
 export const variantOf = (ref: PageRef): string => (ref.search ?? '') + (ref.hash ?? '');
 
 export const pathOf = (ref: PageRef): string => ref.page + variantOf(ref);

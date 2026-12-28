@@ -71,6 +71,9 @@ export function openableSites(project: { origins: string[]; production: string[]
   return [...others, ...project.production].filter(usable);
 }
 
+/** `/connect` for a project's site; `back` is the page to return to, on that site. */
+export const connectUrl = (projectId: string, origin: string, back: string) => `/connect?${new URLSearchParams({ project: projectId, origin, return: back })}`;
+
 type Located = { page: string; search?: string; hash?: string; environment?: string };
 
 /** The page's path with the query and route hash it was made on. */

@@ -77,27 +77,21 @@ describe('mention names', () => {
   test('everyone changes their own on the admin page; taken and malformed names are refused', async () => {
     const { repo, olivia, mia } = await team();
     const id = repo.findActiveUserByEmail('mia@example.com')!.id;
-    expect(await (await mia.b.request('/admin')).text()).toContain('value="mia"');
+    expect(await (await mia.b.request('/admin/settings')).text()).toContain('value="mia"');
 
     const saved = await mia.b.post('/admin/handle', { handle: '@Mia.Designer' });
-    expect(saved.headers.get('location')).toBe('/admin?saved=handle#notifications');
+    expect(saved.headers.get('location')).toBe('/admin/settings?saved=handle#notifications');
     expect(repo.findActiveUser(id)!.handle).toBe('mia.designer');
-    expect(await (await mia.b.request('/admin?saved=handle')).text()).toContain('Teammates mention you as @mia.designer.');
+    expect(await (await mia.b.request('/admin/settings?saved=handle')).text()).toContain('Teammates mention you as @mia.designer.');
 
     expect(await (await mia.b.post('/admin/handle', { handle: 'olivia' })).text()).toContain('@olivia is taken.');
     for (const bad of ['mia designer', 'mia.', '', 'x'.repeat(31)]) expect((await mia.b.post('/admin/handle', { handle: bad })).status).toBe(400);
     expect(repo.findActiveUser(id)!.handle).toBe('mia.designer');
 
     // Admins see everyone's mention name next to their name.
-    expect(await (await olivia.b.request('/admin')).text()).toContain('<span class="muted">@mia.designer</span>');
+    expect(await (await olivia.b.request('/admin?show=all')).text()).toContain('<span class="muted">@mia.designer</span>');
   });
 
-  test('accounts from before mention names get one when the database opens', () => {
-    const db = openDatabase(':memory:');
-    db.exec(`INSERT INTO users (id, email, name, password_hash, role, created_at) VALUES ('a', 'a@x', 'Ann Lee', 'x', 'owner', 1), ('b', 'b@x', 'Ann Lee', 'x', 'member', 2)`);
-    const repo = new Repo(db);
-    expect(repo.listActiveUsers().map((u) => u.handle)).toEqual(['ann', 'ann.lee']);
-  });
 });
 
 describe('notifications', () => {
@@ -118,7 +112,7 @@ describe('notifications', () => {
     expect(mail!.text).toContain('dev:\n  Looking into it');
     expect(mail!.text).toContain('dev:\n  Fixed in a1b2c3');
     expect(mail!.text).toContain(`Open the thread: ${SITE}/pricing#parley=t.${thread.id}`);
-    expect(mail!.text).toContain(`${PUBLIC_URL}/admin#notifications`);
+    expect(mail!.text).toContain(`${PUBLIC_URL}/admin/settings#notifications`);
     expect(mail!.headers!['List-Unsubscribe']).toMatch(new RegExp(`^<${PUBLIC_URL}/unsubscribe/[\\w-]+>$`));
     expect(mail!.headers!['List-Unsubscribe-Post']).toBe('List-Unsubscribe=One-Click');
 
@@ -265,18 +259,18 @@ describe('notifications', () => {
     const { repo, mia, olivia } = await team();
     const blog = repo.createProject('Blog', [SITE]);
     const shop = olivia.project;
-    const page = await (await mia.b.request('/admin')).text();
+    const page = await (await mia.b.request('/admin/settings')).text();
     expect(page).toContain('id="notifications"');
     expect(page).toContain('In all projects, notify me about');
     expect(page).toContain('name="channel:email" checked=""');
 
     const saved = await mia.b.post('/admin/notifications', { level: 'mentions', [`project:${shop.id}`]: 'everything', [`project:${blog.id}`]: 'mentions' });
     expect(saved.status).toBe(303);
-    expect(saved.headers.get('location')).toBe('/admin?saved=notifications#notifications');
+    expect(saved.headers.get('location')).toBe('/admin/settings?saved=notifications#notifications');
     const id = repo.findActiveUserByEmail('mia@example.com')!.id;
     // An override equal to the default isn't stored, so changing the default later still applies.
     expect(repo.notificationSettings(id)).toEqual({ level: 'mentions', projects: { [shop.id]: 'everything' }, channels: { email: false } });
-    expect(await (await mia.b.request('/admin?saved=notifications')).text()).toContain('Notification settings saved.');
+    expect(await (await mia.b.request('/admin/settings?saved=notifications')).text()).toContain('Notification settings saved.');
 
     await mia.b.post('/admin/notifications', { level: 'bogus', 'channel:email': 'on' });
     expect(repo.notificationSettings(id)).toEqual({ level: 'participating', projects: {}, channels: { email: true } });
@@ -287,7 +281,7 @@ describe('notifications', () => {
     const thread = await start(mia.call, '@dev hi');
     await reply(dev.call, thread, 'hi');
     expect(repo.hasPendingNotifications()).toBe(false);
-    expect(await (await mia.b.request('/admin')).text()).toContain('This server doesn&#39;t send notifications yet.');
+    expect(await (await mia.b.request('/admin/settings')).text()).toContain('This server doesn&#39;t send notifications yet.');
   });
 
   test('failed sends are retried, then given up on', async () => {

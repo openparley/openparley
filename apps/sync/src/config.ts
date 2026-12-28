@@ -13,6 +13,10 @@ export interface Config {
   trustProxy: boolean;
   /** Optional caps; null means unlimited. Generic on purpose: this server knows nothing about plans. */
   limits: Limits;
+  /** What the workspace is called on its admin page. Default: the host in `publicUrl`. */
+  name?: string;
+  /** Rows a host adds to the settings page for things it manages itself (e.g. address and plan). Admins only. */
+  hostSettings?: Array<{ label: string; detail: string; action: string; url: string }>;
   /** Where an admin can raise the limits (e.g. a hosting provider's plan page); linked from the admin page. */
   limitsUrl: string | null;
   /** Shown where people create an account or sign in (e.g. a hosting provider's privacy policy). */

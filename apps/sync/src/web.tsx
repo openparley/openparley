@@ -1,32 +1,20 @@
 /** @jsxImportSource hono/jsx */
 import { SIGN_IN_CODE_PARAM } from '@openparley/protocol';
-import { brandFontsCss } from '@openparley/brand';
 import { Hono, type Context } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import { csrf } from 'hono/csrf';
-import type { Child } from 'hono/jsx';
+import { adminRoutes } from './admin';
 import { confirmedEmails, verifyAssertion, type Identity } from './assertion';
 import { githubAuthorizeUrl, githubIdentity } from './github';
-import type { Config, Limits } from './config';
+import type { Config } from './config';
 import { hashPassword, randomToken, verifyPassword } from './crypto';
 import type { Mailer } from './mail';
 import type { Notifier } from './notify';
 import { RateLimiter } from './rate-limit';
-import { scriptTag, setupPrompt } from './setup-prompt';
-import { allows, isOrigin, isWildcard, openableSites } from './origins';
-import {
-  NOTIFY_LEVELS,
-  SESSION_TTL,
-  type AgentToken,
-  type Invite,
-  type NotificationSettings,
-  type NotifyLevel,
-  type Project,
-  type Repo,
-  type SiteRequest,
-  type User,
-} from './repo';
-import { agentNameSchema, emailSchema, handleSchema, nameSchema, parseOrigins, passwordSchema } from './validation';
+import { allows, connectUrl, isLoopback, isOrigin, openableSites } from './origins';
+import { SESSION_TTL, type Project, type Repo, type User } from './repo';
+import { emailSchema, nameSchema, passwordSchema } from './validation';
+import { ErrorBox, Message, Page } from './views';
 
 const COOKIE = 'openparley_session';
 // Verifying against a real hash for unknown emails keeps login timing uniform.
@@ -67,9 +55,6 @@ export function accountSignIn(config: Config): ((next: string) => string) | null
 
 const withNext = (url: string, next: string) => `${url}${url.includes('?') ? '&' : '?'}${new URLSearchParams({ next })}`;
 
-/** `/connect` for a project's site; `back` is the page to return to, on that site. */
-export const connectUrl = (projectId: string, origin: string, back: string) => `/connect?${new URLSearchParams({ project: projectId, origin, return: back })}`;
-
 /** Where `/connect` sends the browser back: a URL on `origin`, else that origin's front page. Null if it's on another origin. */
 function returnUrl(value: string | undefined, origin: string): string | null {
   try {
@@ -91,8 +76,6 @@ function withSignInCode(back: string, code: string): string {
 export function webRoutes({ repo, config, setupToken, clientIp, authorize, mailer = null, notifier, verifiedOwnerEmail = null }: WebOptions): Hono<Env> {
   const web = new Hono<Env>();
   const limiter = new RateLimiter(10, 15 * 60 * 1000);
-  // Invite emails go to other people's inboxes and count against the mail quota.
-  const inviteMail = new RateLimiter(30, 60 * 60 * 1000);
   const secure = config.publicUrl.startsWith('https://');
   const external = externalSignIn(config);
   const account = accountSignIn(config);
@@ -113,6 +96,10 @@ export function webRoutes({ repo, config, setupToken, clientIp, authorize, maile
     return site ? connectUrl(site.project.id, site.origin, `${site.origin}/#openparley`) : '/admin?welcome=1';
   };
 
+  const membersFull = () => config.limits.members !== null && repo.listActiveUsers().length >= config.limits.members;
+  const admin = adminRoutes({ repo, config, mailer, notifier, external, canSignInWithoutGithub, inviteSite: () => landingSite()?.origin ?? null });
+  const { requireUser, renderSettings } = admin;
+
   web.use('*', csrf({ origin: new URL(config.publicUrl).origin }));
   web.use('*', async (c, next) => {
     const token = getCookie(c, COOKIE);
@@ -125,7 +112,7 @@ export function webRoutes({ repo, config, setupToken, clientIp, authorize, maile
     c.header('Cache-Control', 'no-store');
     c.header(
       'Content-Security-Policy',
-      `default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; font-src 'self'; script-src 'nonce-${c.get('nonce')}'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`,
+      `default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; font-src 'self'; connect-src 'self'; script-src 'nonce-${c.get('nonce')}'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`,
     );
   });
 
@@ -218,7 +205,7 @@ export function webRoutes({ repo, config, setupToken, clientIp, authorize, maile
     const current = c.get('user');
     if (current) {
       if (identity.githubId && !repo.linkGithub(current.id, identity.githubId, identity.githubLogin ?? null)) {
-        return renderAdmin(c, { error: 'That GitHub account belongs to another account here.' }, 400);
+        return renderSettings(c, { error: 'That GitHub account belongs to another account here.' }, 400);
       }
       if (confirmed.includes(current.email.toLowerCase())) repo.markEmailVerified(current.id);
       return c.redirect(safeNext(next));
@@ -309,8 +296,8 @@ export function webRoutes({ repo, config, setupToken, clientIp, authorize, maile
     const denied = requireUser(c);
     if (denied) return denied;
     const user = c.get('user')!;
-    if (user.emailVerified) return c.redirect('/admin');
-    if (!mailer || confirmMail.blocked(user.id)) return renderAdmin(c, { error: "We couldn't send the confirmation email. Try again later." }, 400);
+    if (user.emailVerified) return c.redirect('/admin/settings');
+    if (!mailer || confirmMail.blocked(user.id)) return renderSettings(c, { error: "We couldn't send the confirmation email. Try again later." }, 400);
     confirmMail.fail(user.id);
     const link = `${config.publicUrl}/confirm-email/${repo.createEmailConfirmation(user.id, user.email)}`;
     try {
@@ -321,9 +308,9 @@ export function webRoutes({ repo, config, setupToken, clientIp, authorize, maile
       });
     } catch (error) {
       console.error('Sending an email confirmation failed:', error);
-      return renderAdmin(c, { error: "We couldn't send the confirmation email. Try again later." }, 400);
+      return renderSettings(c, { error: "We couldn't send the confirmation email. Try again later." }, 400);
     }
-    return renderAdmin(c, { confirmation: user.email });
+    return renderSettings(c, { confirmation: user.email });
   });
 
   // Opening the link changes nothing (mail scanners prefetch links); the button confirms.
@@ -340,17 +327,8 @@ export function webRoutes({ repo, config, setupToken, clientIp, authorize, maile
 
   web.post('/confirm-email/:token', (c) => {
     const user = repo.confirmEmail(c.req.param('token'));
-    if (!user) return c.html(<Message title="Link expired">This confirmation link has expired or was used already. Ask for a new one on the admin page.</Message>, 404);
+    if (!user) return c.html(<Message title="Link expired">This confirmation link has expired or was used already. Ask for a new one under Settings.</Message>, 404);
     return c.html(<Message title="Email confirmed">{user.email} is confirmed. You can close this page.</Message>);
-  });
-
-  web.post('/admin/github/disconnect', (c) => {
-    const denied = requireUser(c);
-    if (denied) return denied;
-    const user = c.get('user')!;
-    if (!canSignInWithoutGithub(user)) return renderAdmin(c, { error: "GitHub is your only way to sign in here, so it can't be disconnected." }, 400);
-    repo.unlinkGithub(user.id);
-    return c.redirect('/admin');
   });
 
   web.post('/logout', (c) => {
@@ -376,11 +354,24 @@ export function webRoutes({ repo, config, setupToken, clientIp, authorize, maile
     if (!back) return c.html(<Message title="Unknown site">This sign-in link doesn't say which site it's for.</Message>, 400);
     const user = c.get('user');
     if (!user) return c.redirect(`/login?next=${encodeURIComponent(connectUrl(project.id, origin, back))}`);
+    // Anyone's own machine works without being listed, but always with a click: any local app could carry this project's key.
+    if (isLoopback(origin)) return c.html(<LocalSitePage project={project} origin={origin} back={back} userName={user.name} />);
     if (!allows(project.origins, origin)) {
       // Only an admin can widen the list, and only deliberately: never for members, never by default.
       if (user.role === 'member') return c.html(<SiteNotAllowedPage project={project} origin={origin} back={back} />, 403);
       return c.html(<AllowOriginPage project={project} origin={origin} back={back} />, 403);
     }
+    return continueToSite(c, withSignInCode(back, repo.createSignInCode(user.id, origin)), origin);
+  });
+
+  web.post('/connect/local', async (c) => {
+    const form = await c.req.parseBody();
+    const project = repo.findProject(String(form.project ?? ''));
+    const origin = String(form.origin ?? '');
+    const user = c.get('user');
+    const back = isOrigin(origin) && isLoopback(origin) ? returnUrl(String(form.return ?? ''), origin) : null;
+    if (!project || !back) return c.html(<Message title="Unknown site">This request doesn't name a project and an app on this computer.</Message>, 400);
+    if (!user) return c.redirect(`/login?next=${encodeURIComponent(connectUrl(project.id, origin, back))}`);
     return continueToSite(c, withSignInCode(back, repo.createSignInCode(user.id, origin)), origin);
   });
 
@@ -436,30 +427,6 @@ export function webRoutes({ repo, config, setupToken, clientIp, authorize, maile
     );
   });
 
-  web.post('/admin/site-requests', async (c) => {
-    const denied = requireAdmin(c);
-    if (denied) return denied;
-    const form = await c.req.parseBody();
-    const project = repo.findProject(String(form.project ?? ''));
-    const origin = String(form.origin ?? '');
-    if (!project || !isOrigin(origin)) return c.redirect('/admin');
-    const asker = repo.takeSiteRequest(project.id, origin);
-    if (form.action === 'add') {
-      if (!allows(project.origins, origin)) repo.updateProject(project.id, project.name, [...project.origins, origin]);
-      if (asker && mailer) {
-        const link = `${config.publicUrl}${connectUrl(project.id, origin, `${origin}/#openparley`)}`;
-        await mailer
-          .send({
-            to: asker.email,
-            subject: `You can use OpenParley on ${new URL(origin).host} now`,
-            text: [`${c.get('user')!.name} added ${origin} to ${project.name}. Open it with OpenParley switched on:`, link].join('\n'),
-          })
-          .catch((error) => console.error('Sending a site approval failed:', error));
-      }
-    }
-    return c.redirect('/admin');
-  });
-
   // --- invites -----------------------------------------------------------
 
   web.get('/invite/:token', (c) => {
@@ -510,212 +477,11 @@ export function webRoutes({ repo, config, setupToken, clientIp, authorize, maile
     return { name: name.data!, email: email.data!, passwordHash: await hashPassword(password.data!) };
   }
 
-  // --- admin -------------------------------------------------------------
-
-  const requireUser = (c: Context<Env>) => {
-    const user = c.get('user');
-    if (!user) return c.redirect(`/login?next=${encodeURIComponent(c.req.path)}`);
-    return null;
-  };
-  const requireAdmin = (c: Context<Env>) => {
-    const redirect = requireUser(c);
-    if (redirect) return redirect;
-    const user = c.get('user')!;
-    if (user.role === 'member') return c.html(<Message title="Admins only">Ask an admin of this OpenParley server to do this.</Message>, 403);
-    return null;
-  };
-
-  const renderAdmin = (c: Context<Env>, flash?: Flash, status: 200 | 400 = 200) =>
-    c.html(
-      <AdminPage
-        user={c.get('user')!}
-        projects={repo.listProjects()}
-        members={repo.listActiveUsers()}
-        invites={repo.listPendingInvites()}
-        publicUrl={config.publicUrl}
-        limits={config.limits}
-        limitsUrl={config.limitsUrl}
-        threadsCreated={repo.threadsCreated()}
-        agents={repo.listAgentTokens(c.get('user')!.id)}
-        siteRequests={c.get('user')!.role === 'member' ? [] : repo.listSiteRequests()}
-        notifications={{
-          settings: repo.notificationSettings(c.get('user')!.id),
-          channels: (notifier?.channels ?? []).map((channel) => ({ id: channel.id, label: channel.label, defaultOn: channel.defaultOn, address: channel.address(c.get('user')!) })),
-          quietSeconds: Math.round((notifier?.quietMs ?? 60_000) / 1000),
-        }}
-        flash={flash}
-        nonce={c.get('nonce')}
-        canConfirmEmail={!!mailer}
-        external={external}
-        canDisconnectGithub={canSignInWithoutGithub(c.get('user')!)}
-        mcpUrl={config.mcpUrl ?? `${config.publicUrl}/mcp`}
-      />,
-      status,
-    );
-
-  web.get(
-    '/admin',
-    (c) =>
-      requireUser(c) ??
-      renderAdmin(c, c.req.query('welcome') === '1' ? { welcome: true } : savedFlash(c.req.query('saved'))),
-  );
-
-  web.post('/admin/handle', async (c) => {
-    const denied = requireUser(c);
-    if (denied) return denied;
-    const form = await c.req.parseBody();
-    const handle = handleSchema.safeParse(form.handle);
-    if (!handle.success) return renderAdmin(c, { error: handle.error.issues[0]!.message }, 400);
-    if (!repo.setHandle(c.get('user')!.id, handle.data)) return renderAdmin(c, { error: `@${handle.data} is taken. Try another one.` }, 400);
-    return c.redirect('/admin?saved=handle#notifications', 303);
-  });
-
-  web.post('/admin/notifications', async (c) => {
-    const denied = requireUser(c);
-    if (denied) return denied;
-    const user = c.get('user')!;
-    const form = await c.req.parseBody();
-    const level = asLevel(form.level) ?? 'participating';
-    const projects: Record<string, NotifyLevel> = {};
-    for (const project of repo.listProjects()) {
-      const override = asLevel(form[`project:${project.id}`]);
-      if (override && override !== level) projects[project.id] = override;
-    }
-    repo.saveNotificationLevels(user.id, level, projects);
-    for (const channel of notifier?.channels ?? []) repo.setNotificationChannel(user.id, channel.id, form[`channel:${channel.id}`] === 'on');
-    return c.redirect('/admin?saved=notifications#notifications', 303);
-  });
-
-  const { limits } = config;
-  const membersFull = () => limits.members !== null && repo.listActiveUsers().length >= limits.members;
-  const seatsTaken = () => repo.listActiveUsers().length + repo.listPendingInvites().length;
-
-  // Every signed-in user manages their own agents; an agent can do what its user can in the overlay, minus deleting.
-  web.post('/admin/agents', async (c) => {
-    const denied = requireUser(c);
-    if (denied) return denied;
-    const form = await c.req.parseBody();
-    const name = agentNameSchema.safeParse(form.name);
-    if (!name.success) return renderAdmin(c, { error: name.error.issues[0]!.message }, 400);
-    const { token } = repo.createAgentToken(c.get('user')!.id, name.data);
-    // Rendered directly (not redirected) so the token never lands in a URL or browser history.
-    return renderAdmin(c, { agent: { name: name.data, token: `${config.mcpTokenPrefix ?? ''}${token}` } });
-  });
-
-  web.post('/admin/agents/:id/revoke', (c) => {
-    const denied = requireUser(c);
-    if (denied) return denied;
-    repo.deleteAgentToken(c.req.param('id'), c.get('user')!.id);
-    return c.redirect('/admin');
-  });
-
-  web.post('/admin/projects', async (c) => {
-    const denied = requireAdmin(c);
-    if (denied) return denied;
-    if (limits.projects !== null && repo.listProjects().length >= limits.projects) {
-      return renderAdmin(c, { error: `This server allows up to ${limits.projects} projects. Delete one or raise the limit.` }, 400);
-    }
-    const form = await c.req.parseBody();
-    const name = String(form.name ?? '').trim().slice(0, 80);
-    const sites = parseSites(form);
-    if (!name) return renderAdmin(c, { error: 'Give the project a name.' }, 400);
-    if ('error' in sites) return renderAdmin(c, { error: sites.error }, 400);
-    repo.createProject(name, sites.origins, undefined, sites.production);
-    return c.redirect('/admin');
-  });
-
-  web.post('/admin/projects/:id', async (c) => {
-    const denied = requireAdmin(c);
-    if (denied) return denied;
-    const project = repo.findProject(c.req.param('id'));
-    if (!project) return c.redirect('/admin');
-    const form = await c.req.parseBody();
-    if (form.action === 'delete') {
-      if (form.confirm !== 'yes') return renderAdmin(c, { error: `Tick the box to confirm deleting ${project.name}.` }, 400);
-      repo.deleteProject(project.id);
-      return c.redirect('/admin');
-    }
-    const name = String(form.name ?? '').trim().slice(0, 80) || project.name;
-    const sites = parseSites(form);
-    if ('error' in sites) return renderAdmin(c, { error: sites.error }, 400);
-    repo.updateProject(project.id, name, sites.origins, sites.production);
-    return c.redirect('/admin');
-  });
-
-  web.post('/admin/invites', async (c) => {
-    const denied = requireAdmin(c);
-    if (denied) return denied;
-    const form = await c.req.parseBody();
-    const role = form.role === 'admin' ? 'admin' : 'member';
-    const rawEmail = String(form.email ?? '').trim();
-    const email = rawEmail ? emailSchema.safeParse(rawEmail) : null;
-    if (email && !email.success) return renderAdmin(c, { error: email.error.issues[0]!.message }, 400);
-    if (limits.members !== null && seatsTaken() >= limits.members) {
-      return renderAdmin(
-        c,
-        {
-          error: `This ${config.limitsUrl ? 'plan' : 'server'} allows up to ${limits.members} ${limits.members === 1 ? 'member' : 'members'}, counting pending invites. ${config.limitsUrl ? 'Use "Add more seats" next to Members to upgrade, or remove someone first.' : 'Remove someone or revoke an invite first.'}`,
-        },
-        400,
-      );
-    }
-    const inviter = c.get('user')!;
-    const { token } = repo.createInvite(role, inviter.id, email?.data ?? null);
-    const link = `${config.publicUrl}/invite/${token}`;
-    // Rendered directly (not redirected) so the token never lands in a URL or browser history.
-    if (!email) return renderAdmin(c, { invite: link });
-    if (!mailer) return renderAdmin(c, { invite: link, to: email.data, mail: 'off' });
-    if (inviteMail.blocked(inviter.id)) return renderAdmin(c, { invite: link, to: email.data, mail: 'failed' });
-    inviteMail.fail(inviter.id);
-    try {
-      await mailer.send(inviteEmail({ to: email.data, inviter, link, projects: repo.listProjects(), site: landingSite()?.origin ?? null }));
-      return renderAdmin(c, { invite: link, to: email.data, mail: 'sent' });
-    } catch (error) {
-      console.error('Sending an invite failed:', error);
-      return renderAdmin(c, { invite: link, to: email.data, mail: 'failed' });
-    }
-  });
-
-  web.post('/admin/invites/:id/revoke', (c) => {
-    const denied = requireAdmin(c);
-    if (denied) return denied;
-    repo.revokeInvite(c.req.param('id'));
-    return c.redirect('/admin');
-  });
-
-  web.post('/admin/members/:id', async (c) => {
-    const denied = requireAdmin(c);
-    if (denied) return denied;
-    const target = repo.findActiveUser(c.req.param('id'));
-    const me = c.get('user')!;
-    if (!target || target.role === 'owner' || target.id === me.id) return c.redirect('/admin');
-    const form = await c.req.parseBody();
-    if (form.action === 'remove') {
-      if (form.confirm !== 'yes') return renderAdmin(c, { error: `Tick the box to confirm removing ${target.name}.` }, 400);
-      repo.removeUser(target.id);
-    } else {
-      repo.setRole(target.id, form.role === 'admin' ? 'admin' : 'member');
-    }
-    return c.redirect('/admin');
-  });
-
+  web.route('/admin', admin.routes);
   if (authorize) web.route('/oauth/authorize', authorize);
 
   return web;
 }
-
-const day = (time: number) => new Date(time).toISOString().slice(0, 10);
-
-const savedFlash = (saved: string | undefined): Flash | undefined => (saved === 'notifications' || saved === 'handle' ? { saved } : undefined);
-
-const asLevel = (value: unknown): NotifyLevel | null => (NOTIFY_LEVELS as readonly unknown[]).includes(value) ? (value as NotifyLevel) : null;
-
-const LEVEL_LABELS: Record<NotifyLevel, string> = {
-  off: 'Nothing',
-  mentions: 'Only when someone mentions me',
-  participating: "Mentions, and threads I'm in",
-  everything: 'Everything: every new thread and reply',
-};
 
 /**
  * `/unsubscribe/:token`, the link in every notification email. Opening it changes nothing (mail
@@ -755,7 +521,7 @@ export function unsubscribeRoutes(repo: Repo): Hono {
         <h1>You're unsubscribed</h1>
         <p>
           {user.email} won't get notification emails anymore. Changed your mind? Switch them back on in your{' '}
-          <a href="/admin#notifications">notification settings</a>.
+          <a href="/admin/settings#notifications">notification settings</a>.
         </p>
       </Page>,
     );
@@ -770,71 +536,21 @@ function safeNext(next: string | undefined): string {
 
 // --- views -----------------------------------------------------------------
 
-const STYLE = `${brandFontsCss()}
-*{box-sizing:border-box}body{margin:0;font:15px/1.5 'Plus Jakarta Sans',system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;color:#14181f;background:#fbf7ee;accent-color:#2c7f6b}
-.logo{display:block}.logo img{display:block;height:30px;width:auto}
-main{max-width:760px;margin:0 auto;padding:32px 20px 64px}h1{font-size:24px;margin:0 0 16px}h2{font-size:18px;margin:32px 0 12px}
-a{color:#1f5a4c}code,pre{font:13px ui-monospace,SFMono-Regular,Menlo,monospace;background:#f3ecdc;border-radius:4px;padding:1px 4px}
-pre{padding:10px;white-space:pre-wrap;word-break:break-all}
-section,.box{background:#fff;border:1px solid #e7dec9;border-radius:20px;padding:16px;margin:0 0 12px;box-shadow:0 8px 24px -8px rgb(90 67 16 / 0.08)}
-label{display:block;font-weight:600;margin:12px 0 4px}input,select,textarea{font:inherit;width:100%;padding:8px 10px;border:1px solid #cfc3a8;border-radius:12px;background:#fff}
-input:focus,select:focus,textarea:focus{outline:none;border-color:#2c7f6b;box-shadow:0 0 0 0.5px #2c7f6b}
-textarea{min-height:64px}button{font:inherit;font-weight:700;padding:8px 16px;border-radius:999px;border:1px solid #2c7f6b;background:#2c7f6b;color:#fff;cursor:pointer;margin-top:12px}
-button.secondary{background:#fff;color:#14181f;border-color:#cfc3a8}button.danger{background:#fff;color:#c2553c;border-color:#e8846b}
-.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.row>*{margin:0}.muted{color:#5e6672}.inline{display:inline}.check{display:flex;gap:6px;align-items:center;font-weight:400}.check input{width:auto}
-.error{background:#fbe6df;border:1px solid #e8846b;color:#14181f;padding:10px 12px;border-radius:12px}.ok{background:#ddf1ea;border:1px solid #7cc7b2;padding:10px 12px;border-radius:12px}
-fieldset{border:0;padding:0;margin:12px 0 0}legend{font-weight:600;padding:0;margin:0 0 4px}fieldset .check{display:block;margin:4px 0}fieldset .check input{margin:0 6px 0 0}
-summary{cursor:pointer;margin:12px 0 0;color:#1f5a4c}details pre{margin:8px 0 0;word-break:normal;overflow-wrap:anywhere}
-header{display:flex;justify-content:space-between;align-items:center;margin-bottom:24px}table{width:100%;border-collapse:collapse}td{padding:8px 4px;border-top:1px solid #e7dec9;vertical-align:middle}
-a.button{display:inline-block;font-weight:700;padding:8px 16px;border-radius:999px;border:1px solid #2c7f6b;background:#2c7f6b;color:#fff;text-decoration:none}a.button.github{background:#14181f;border-color:#14181f}a.button.secondary{background:#fff;color:#14181f;border-color:#cfc3a8}
-.hint{margin:0 0 6px;font-size:14px}.notice{background:#f3ecdc;border:1px solid #e7dec9;padding:10px 12px;border-radius:12px;margin:0 0 12px}.ok+.notice{margin-top:8px}button.link{background:none;border:0;padding:0;margin:0;color:#1f5a4c;font-weight:400;text-decoration:underline}
-`;
-
-const COPY_SCRIPT = `document.addEventListener('click', (event) => {
-  const button = event.target.closest('button[data-copy]');
-  const source = button && document.getElementById(button.dataset.copy);
-  if (!source) return;
-  button.dataset.label ??= button.textContent;
-  navigator.clipboard.writeText(source.textContent).then(
-    () => { button.textContent = 'Copied'; setTimeout(() => { button.textContent = button.dataset.label; }, 1500); },
-    () => { source.closest('details')?.setAttribute('open', ''); },
-  );
-});`;
-
-/** `aside` sits in the header next to the logo (e.g. the signed-in user and Sign out). */
-export function Page({ title, aside, head, children }: { title: string; aside?: Child; head?: Child; children: Child }) {
+function LocalSitePage({ project, origin, back, userName }: { project: Project; origin: string; back: string; userName: string }) {
+  const host = new URL(origin).host;
   return (
-    <html lang="en">
-      <head>
-        <meta charset="utf-8" />
-        <meta name="viewport" content="width=device-width, initial-scale=1" />
-        <meta name="referrer" content="same-origin" />
-        <title>{title} · OpenParley</title>
-        <link rel="icon" href="/brand/favicon.svg" type="image/svg+xml" />
-        <link rel="apple-touch-icon" href="/brand/apple-touch-icon.png" />
-        <style dangerouslySetInnerHTML={{ __html: STYLE }} />
-        {head}
-      </head>
-      <body>
-        <main>
-          <header>
-            <a class="logo" href="/">
-              <img src="/brand/logo-light.svg" alt="OpenParley" width="124" height="30" />
-            </a>
-            {aside}
-          </header>
-          {children}
-        </main>
-      </body>
-    </html>
-  );
-}
-
-function Message({ title, children }: { title: string; children: Child }) {
-  return (
-    <Page title={title}>
-      <h1>{title}</h1>
-      <p>{children}</p>
+    <Page title={`Use OpenParley on ${host}?`}>
+      <h1>Use OpenParley on {host}?</h1>
+      <p>You'll be signed in there as {userName}. Only continue if this is an app you're running yourself.</p>
+      <form method="post" action="/connect/local" class="row">
+        <input type="hidden" name="project" value={project.id} />
+        <input type="hidden" name="origin" value={origin} />
+        <input type="hidden" name="return" value={back} />
+        <button type="submit">Continue</button>
+        <a class="button secondary" href={back}>
+          Cancel
+        </a>
+      </form>
     </Page>
   );
 }
@@ -897,14 +613,6 @@ function continueToSite(c: Context<Env>, url: string, origin: string) {
   );
 }
 
-export function ErrorBox({ error }: { error?: string }) {
-  return error ? (
-    <p class="error" role="alert">
-      {error}
-    </p>
-  ) : null;
-}
-
 function AccountFields({ values }: { values?: { name: string; email: string } }) {
   return (
     <>
@@ -951,7 +659,7 @@ function SetupPage({ privacyUrl, token, error, values }: AccountPageProps) {
   );
 }
 
-type External = { label: string; url: (next: string) => string } | null;
+export type External = { label: string; url: (next: string) => string } | null;
 
 function ExternalButton({ external, next, label }: { external: External; next: string; label?: string }) {
   return external ? (
@@ -1017,145 +725,6 @@ function LoginPage(props: {
   );
 }
 
-/** Cursor's one-click install link (cursor.com/docs: MCP deeplinks). */
-function cursorInstall(url: string): string {
-  return `cursor://anysphere.cursor-deeplink/mcp/install?${new URLSearchParams({ name: 'openparley', config: Buffer.from(JSON.stringify({ url })).toString('base64') })}`;
-}
-
-/** VS Code's one-click install link (`vscode:mcp/install?<config>`). */
-function vscodeInstall(url: string): string {
-  return `vscode:mcp/install?${encodeURIComponent(JSON.stringify({ name: 'openparley', type: 'http', url }))}`;
-}
-
-/** How you sign in here. Shown only where there's a choice (GitHub available, or already linked). */
-function Account({ user, external, canDisconnect }: { user: User; external: External; canDisconnect: boolean }) {
-  if (!external && !user.githubId) return null;
-  return (
-    <>
-      <h2>Your account</h2>
-      <section>
-        <table>
-          <tr>
-            <td>
-              GitHub
-              <br />
-              <span class="muted">{user.githubId ? (user.githubLogin ?? 'connected') : 'not connected'}</span>
-            </td>
-            <td style="text-align:right">
-              {user.githubId ? (
-                canDisconnect ? (
-                  <form method="post" action="/admin/github/disconnect" class="inline">
-                    <button type="submit" class="secondary">
-                      Disconnect
-                    </button>
-                  </form>
-                ) : (
-                  <span class="muted">your only way to sign in</span>
-                )
-              ) : (
-                external && (
-                  <a class="button" href={external.url('/admin')}>
-                    Connect GitHub
-                  </a>
-                )
-              )}
-            </td>
-          </tr>
-        </table>
-      </section>
-    </>
-  );
-}
-
-/** The project form's two lists. A site in both is a production site. */
-function parseSites(form: Record<string, unknown>): { origins: string[]; production: string[] } | { error: string } {
-  const production = parseOrigins(String(form.production ?? ''));
-  if ('error' in production) return production;
-  const others = parseOrigins(String(form.origins ?? ''));
-  if ('error' in others) return others;
-  return { production: production.origins, origins: others.origins.filter((origin) => !production.origins.includes(origin)) };
-}
-
-function SiteFields({ id, project }: { id: string; project?: Project }) {
-  return (
-    <>
-      <label for={`production-${id}`}>Production sites</label>
-      <p class="muted hint">Where your customers are. Only signed-in teammates see OpenParley there.</p>
-      <textarea id={`production-${id}`} name="production" placeholder="https://www.example.com">
-        {project?.production.join('\n')}
-      </textarea>
-      <label for={`origins-${id}`}>Other sites</label>
-      <p class="muted hint">
-        Local dev, staging, previews: OpenParley shows on every site that isn't production. Teammates can sign in on the sites listed here or
-        in production, one per line; a wildcard such as <code>https://*.preview.example.com</code> covers all subdomains.
-      </p>
-      <textarea id={`origins-${id}`} name="origins" placeholder={'http://localhost:5173\nhttps://*.preview.example.com'}>
-        {project?.origins.filter((origin) => !project.production.includes(origin)).join('\n')}
-      </textarea>
-    </>
-  );
-}
-
-/**
- * Every site of the workspace, to open signed in with OpenParley on. Loopback sites come last: they only
- * work on the computer that runs them. Wildcards can't be linked.
- */
-function Sites({ projects, publicUrl }: { projects: Project[]; publicUrl: string }) {
-  const sites = projects.flatMap((project) => {
-    const openable = openableSites(project, publicUrl);
-    const local = project.origins.filter((origin) => !isWildcard(origin) && !openable.includes(origin));
-    return [...openable.map((origin) => ({ project, origin, local: false })), ...local.map((origin) => ({ project, origin, local: true }))];
-  });
-  if (sites.length === 0) return null;
-  return (
-    <>
-      <h2>Your sites</h2>
-      <p class="muted">Open a site to comment on it: you're signed in there, with OpenParley on.</p>
-      <section>
-        <table>
-          {sites.map(({ project, origin, local }) => (
-            <tr>
-              <td>
-                {project.name}
-                <br />
-                <span class="muted">
-                  {origin}
-                  {local && ' · only on the computer running it'}
-                </span>
-              </td>
-              <td style="text-align:right">
-                <a href={connectUrl(project.id, origin, `${origin}/#openparley`)}>Open</a>
-              </td>
-            </tr>
-          ))}
-        </table>
-      </section>
-    </>
-  );
-}
-
-function inviteEmail({ to, inviter, link, projects, site }: { to: string; inviter: User; link: string; projects: Project[]; site: string | null }) {
-  const names = projects.map((p) => p.name);
-  const what = names.length === 0 ? 'your team\'s sites' : names.length === 1 ? names[0] : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
-  return {
-    to,
-    replyTo: inviter.email,
-    subject: `${inviter.name} invited you to OpenParley`,
-    text: [
-      `${inviter.name} invited you to review ${what} with OpenParley.`,
-      '',
-      'Point at any element of the live site and start a thread right there. Your team replies in the thread, and coding agents can pick it up, make the change and reply too. No screenshots, no "the second button, no, the other one".',
-      '',
-      'Join (the link works once, for 7 days):',
-      link,
-      '',
-      site
-        ? `Then you're on ${site} with OpenParley open: press C, click anything and write.`
-        : "After that you'll see a link to each site that switches OpenParley on in your browser.",
-    ].join('\n'),
-  };
-}
-
 function InvitePage({ privacyUrl, token, error, values, external = null, account = null, passwords = true }: AccountPageProps & { passwords?: boolean }) {
   const next = `/invite/${token}`;
   return (
@@ -1176,450 +745,6 @@ function InvitePage({ privacyUrl, token, error, values, external = null, account
         <EmailLinkButton account={account} next={next} label="Join with an emailed link" />
       )}
       <PrivacyLine privacyUrl={privacyUrl} />
-    </Page>
-  );
-}
-
-type Flash =
-  | { error: string }
-  | { invite: string; to?: string; mail?: 'sent' | 'off' | 'failed' }
-  | { agent: { name: string; token: string } }
-  | { welcome: true }
-  | { saved: 'notifications' | 'handle' }
-  | { confirmation: string };
-
-interface NotificationProps {
-  settings: NotificationSettings;
-  channels: Array<{ id: string; label: string; defaultOn: boolean; address: string | null }>;
-  quietSeconds: number;
-}
-
-function Notifications({
-  user,
-  projects,
-  settings,
-  channels,
-  quietSeconds,
-  saved,
-}: NotificationProps & { user: User; projects: Project[]; saved: 'notifications' | 'handle' | null }) {
-  const admin = user.role !== 'member';
-  return (
-    <>
-      <h2 id="notifications">Mentions and notifications</h2>
-      {saved === 'handle' && <p class="ok">Mention name saved. Teammates mention you as @{user.handle}.</p>}
-      <form method="post" action="/admin/handle" class="box">
-        <label for="handle" style="margin-top:0">Your mention name</label>
-        <div class="row">
-          <span>@</span>
-          <input id="handle" name="handle" value={user.handle} required maxlength={30} autocomplete="nickname" spellcheck={false} style="flex:1;width:auto" />
-          <button type="submit" class="secondary">
-            Save
-          </button>
-        </div>
-        <span class="muted">Teammates and agents type @{user.handle} to mention you. Lowercase, no spaces; dots, dashes and underscores are fine.</span>
-      </form>
-      {channels.length === 0 ? (
-        <p class="muted">
-          This server doesn't send notifications yet.{' '}
-          {admin ? (
-            <>
-              Set <code>RESEND_API_KEY</code> and <code>MAIL_FROM</code> to email people about replies and mentions.
-            </>
-          ) : (
-            'Ask an admin to set up email.'
-          )}
-        </p>
-      ) : (
-        <>
-          {saved === 'notifications' && <p class="ok">Notification settings saved.</p>}
-          <p class="muted">
-            Mention a teammate by typing <code>@</code> in a comment and picking them. Updates on a thread are sent together once it has been quiet for{' '}
-            {quietSeconds >= 60 && quietSeconds % 60 === 0 ? `${quietSeconds / 60} minute${quietSeconds === 60 ? '' : 's'}` : `${quietSeconds} seconds`}, and
-            never about what you did yourself.
-          </p>
-          <form method="post" action="/admin/notifications" class="box">
-            <label for="notify-level">{projects.length > 1 ? 'In all projects, notify me about' : 'Notify me about'}</label>
-            <select id="notify-level" name="level">
-              {NOTIFY_LEVELS.map((level) => (
-                <option value={level} selected={settings.level === level}>
-                  {LEVEL_LABELS[level]}
-                </option>
-              ))}
-            </select>
-            {projects.length > 1 &&
-              projects.map((project) => (
-                <>
-                  <label for={`notify-${project.id}`}>{project.name}</label>
-                  <select id={`notify-${project.id}`} name={`project:${project.id}`}>
-                    <option value="" selected={!settings.projects[project.id]}>
-                      Same as all projects
-                    </option>
-                    {NOTIFY_LEVELS.map((level) => (
-                      <option value={level} selected={settings.projects[project.id] === level}>
-                        {LEVEL_LABELS[level]}
-                      </option>
-                    ))}
-                  </select>
-                </>
-              ))}
-            <label>Send them to</label>
-            {channels.map((channel) => (
-              <label class="check">
-                <input
-                  type="checkbox"
-                  name={`channel:${channel.id}`}
-                  checked={settings.channels[channel.id] ?? channel.defaultOn}
-                  disabled={channel.address === null}
-                />{' '}
-                {channel.label}
-                {channel.address && <span class="muted"> ({channel.address})</span>}
-              </label>
-            ))}
-            <button type="submit">Save</button>
-          </form>
-        </>
-      )}
-    </>
-  );
-}
-
-function AdminPage(props: {
-  user: User;
-  projects: Project[];
-  members: User[];
-  invites: Invite[];
-  publicUrl: string;
-  limits: Limits;
-  limitsUrl: string | null;
-  threadsCreated: number;
-  agents: AgentToken[];
-  siteRequests: SiteRequest[];
-  notifications: NotificationProps;
-  flash?: Flash;
-  nonce: string;
-  canConfirmEmail: boolean;
-  external: External;
-  canDisconnectGithub: boolean;
-  mcpUrl: string;
-}) {
-  const { user, projects, members, invites, publicUrl, limits, limitsUrl, threadsCreated, agents, siteRequests, notifications, flash, nonce, canConfirmEmail, external, canDisconnectGithub, mcpUrl } = props;
-  const admin = user.role !== 'member';
-  const seatsFull = limits.members !== null && members.length + invites.length >= limits.members;
-  return (
-    <Page
-      title="Workspace"
-      aside={
-        <form method="post" action="/logout" class="row">
-          <span class="muted">
-            {user.name} · {user.role}
-          </span>
-          <button type="submit" class="secondary">
-            Sign out
-          </button>
-        </form>
-      }
-    >
-      {flash && 'error' in flash && <ErrorBox error={flash.error} />}
-      {flash && 'invite' in flash && (
-        <div class="ok">
-          {flash.mail === 'sent' ? (
-            <>
-              <strong>Invite sent to {flash.to}.</strong> The link works once and expires in 7 days. If it doesn't arrive, send them this link yourself:
-            </>
-          ) : (
-            <>
-              <strong>Invite link created.</strong>{' '}
-              {flash.mail === 'off'
-                ? "This server doesn't send email, so send it to them yourself. "
-                : flash.mail === 'failed'
-                  ? `We couldn't email ${flash.to}, so send it to them yourself. `
-                  : 'Send it to the person you\'re inviting. '}
-              It works once and expires in 7 days, and it won't be shown again.
-            </>
-          )}
-          <pre>{flash.invite}</pre>
-        </div>
-      )}
-      {flash && 'agent' in flash && (
-        <div class="ok">
-          <strong>{flash.agent.name} can now read and answer threads.</strong> Copy the token now: it won't be shown again. In Claude Code, run:
-          <pre>{`claude mcp add --transport http openparley ${mcpUrl} --header "Authorization: Bearer ${flash.agent.token}"`}</pre>
-          Other MCP clients: server URL <code>{mcpUrl}</code> (Streamable HTTP), header <code>Authorization: Bearer {flash.agent.token}</code>.
-        </div>
-      )}
-      {flash && 'welcome' in flash && (
-        <div class="ok">
-          <strong>Welcome, {user.name}.</strong> Open one of your team's sites below: OpenParley switches on in this browser. Click any element (or
-          press C first) to start a thread on it.
-        </div>
-      )}
-      {flash && 'confirmation' in flash && (
-        <div class="ok" role="status">
-          We've sent a link to {flash.confirmation}. Open it to confirm your email; it works for 24 hours.
-        </div>
-      )}
-      {!user.emailVerified && canConfirmEmail && external && !(flash && 'confirmation' in flash) && (
-        <form method="post" action="/admin/email-confirmation" class="notice">
-          <strong>Confirm {user.email}</strong> so you can sign in with GitHub or from your OpenParley account.{' '}
-          <button type="submit" class="link">
-            Send the confirmation email
-          </button>
-        </form>
-      )}
-      <Sites projects={projects} publicUrl={publicUrl} />
-      {siteRequests.length > 0 && (
-        <>
-          <h2 id="site-requests">Sites teammates asked for</h2>
-          <section>
-            <table>
-              {siteRequests.map((request) => (
-                <tr>
-                  <td>
-                    <code>{request.origin}</code> for {request.project.name}
-                    <br />
-                    <span class="muted">
-                      asked by {request.user.name} · {day(request.createdAt)}
-                    </span>
-                  </td>
-                  <td style="text-align:right">
-                    <form method="post" action="/admin/site-requests" class="row" style="justify-content:flex-end">
-                      <input type="hidden" name="project" value={request.project.id} />
-                      <input type="hidden" name="origin" value={request.origin} />
-                      <button type="submit" name="action" value="add">
-                        Add
-                      </button>
-                      <button type="submit" name="action" value="dismiss" class="secondary">
-                        Dismiss
-                      </button>
-                    </form>
-                  </td>
-                </tr>
-              ))}
-            </table>
-            <p class="muted" style="margin:8px 0 0">Only add sites you run: every site on the list can sign in anyone in this workspace who opens it.</p>
-          </section>
-        </>
-      )}
-      {admin && (
-        <>
-          <h2>
-            Projects
-            {limits.threads !== null && (
-              <span class="muted">
-                {' '}
-                · {threadsCreated} of {limits.threads} threads used
-                {limitsUrl && (
-                  <>
-                    {' '}
-                    · <a href={limitsUrl}>{threadsCreated >= limits.threads ? 'Raise the limit' : 'Plans'}</a>
-                  </>
-                )}
-              </span>
-            )}
-          </h2>
-          <p class="muted">
-            A project is one site or app, with the same script tag in every environment. Sites are origins (scheme + host + port). Admins can
-            also add a site in one click the first time they sign in there, and approve sites members ask for. A wildcard on a shared host (<code>*.vercel.app</code>)
-            admits other people's sites too.
-          </p>
-          {projects.map((project) => (
-            <section>
-              <form method="post" action={`/admin/projects/${project.id}`}>
-                <label for={`name-${project.id}`}>Name</label>
-                <input id={`name-${project.id}`} name="name" value={project.name} maxlength={80} />
-                <SiteFields id={project.id} project={project} />
-                <button type="submit">Save</button>
-              </form>
-              <label>Script tag</label>
-              <p class="muted hint">The same tag for every environment: in the head of every page.</p>
-              <pre id={`snippet-${project.id}`}>{scriptTag(publicUrl, project.id)}</pre>
-              <button type="button" class="secondary" data-copy={`snippet-${project.id}`}>
-                Copy script tag
-              </button>
-              <label>Set up with your coding agent</label>
-              <p class="muted" style="margin:0">
-                Paste this prompt into Claude Code, Cursor or Codex in your app's repository. It adds the script tag, connects the agent to this
-                workspace and tells future agents how to work through threads.
-              </p>
-              <button type="button" data-copy={`prompt-${project.id}`}>
-                Copy prompt
-              </button>
-              <details>
-                <summary>Show the prompt</summary>
-                <pre id={`prompt-${project.id}`}>{setupPrompt({ server: publicUrl, project: project.id, mcp: mcpUrl })}</pre>
-              </details>
-              <form method="post" action={`/admin/projects/${project.id}`} class="row">
-                <input type="hidden" name="action" value="delete" />
-                <label class="check">
-                  <input type="checkbox" name="confirm" value="yes" required /> Delete this project and all its threads
-                </label>
-                <button type="submit" class="danger">
-                  Delete project
-                </button>
-              </form>
-            </section>
-          ))}
-          <form method="post" action="/admin/projects" class="box">
-            <strong>New project</strong>
-            <label for="new-name">Name</label>
-            <input id="new-name" name="name" required maxlength={80} placeholder="Marketing site" />
-            <SiteFields id="new" />
-            <button type="submit">Create project</button>
-          </form>
-
-        </>
-      )}
-
-      <h2>Agents</h2>
-      <p class="muted">
-        Let a coding agent (Claude Code, Cursor, …) read threads over MCP, reply on your behalf and resolve them. Its replies show as written by the
-        agent for {user.name}. Agents can't delete threads or manage the server.
-      </p>
-      <section>
-        <strong>Connect by signing in</strong>
-        <p style="margin:4px 0 0">Add OpenParley to your agent. The first time, it opens a browser so you can approve it.</p>
-        <p class="row" style="margin:8px 0 0">
-          <a class="button secondary" href={cursorInstall(mcpUrl)}>
-            Add to Cursor
-          </a>
-          <a class="button secondary" href={vscodeInstall(mcpUrl)}>
-            Add to VS Code
-          </a>
-        </p>
-        <label>Claude Code</label>
-        <pre style="margin:0">{`claude mcp add --transport http openparley ${mcpUrl}`}</pre>
-        <span class="muted">
-          Then run <code>/mcp</code> and choose Authenticate. Other agents: add <code>{mcpUrl}</code> as a remote (HTTP) MCP server.
-          {mcpUrl !== `${publicUrl}/mcp` && (
-            <>
-              {' '}
-              When it asks for a workspace, pick <strong>{new URL(publicUrl).host.split('.')[0]}</strong>.
-            </>
-          )}
-        </span>
-      </section>
-      {agents.length > 0 && (
-        <section>
-          <table>
-            {agents.map((agent) => (
-              <tr>
-                <td>
-                  {agent.name}
-                  <br />
-                  <span class="muted">
-                    {agent.clientId ? 'signed in' : 'token added'} {day(agent.createdAt)} ·{' '}
-                    {agent.lastUsedAt ? `last used ${day(agent.lastUsedAt)}` : 'not used yet'}
-                  </span>
-                </td>
-                <td style="text-align:right">
-                  <form method="post" action={`/admin/agents/${agent.id}/revoke`}>
-                    <button type="submit" class="secondary" aria-label={`Revoke ${agent.name}`}>
-                      Revoke
-                    </button>
-                  </form>
-                </td>
-              </tr>
-            ))}
-          </table>
-        </section>
-      )}
-      <form method="post" action="/admin/agents" class="box">
-        <strong>Or use a token</strong> <span class="muted">for agents that can't sign in</span>
-        <label for="agent-name">Agent name</label>
-        <input id="agent-name" name="name" required maxlength={40} value="Claude Code" />
-        <button type="submit">Create a token</button>
-      </form>
-      {admin && (
-        <>
-          <h2>Members</h2>
-          <section>
-            <table>
-              {members.map((member) => (
-                <tr>
-                  <td>
-                    {member.name} <span class="muted">@{member.handle}</span>
-                    <br />
-                    <span class="muted">{member.email}</span>
-                  </td>
-                  <td>
-                    {member.role === 'owner' || member.id === user.id ? (
-                      <span class="muted">{member.role}</span>
-                    ) : (
-                      <form method="post" action={`/admin/members/${member.id}`} class="row">
-                        <select name="role" aria-label={`Role for ${member.name}`}>
-                          <option value="member" selected={member.role === 'member'}>
-                            member
-                          </option>
-                          <option value="admin" selected={member.role === 'admin'}>
-                            admin
-                          </option>
-                        </select>
-                        <button type="submit" class="secondary">
-                          Save
-                        </button>
-                      </form>
-                    )}
-                  </td>
-                  <td>
-                    {member.role !== 'owner' && member.id !== user.id && (
-                      <form method="post" action={`/admin/members/${member.id}`} class="row">
-                        <input type="hidden" name="action" value="remove" />
-                        <label class="check">
-                          <input type="checkbox" name="confirm" value="yes" required /> confirm
-                        </label>
-                        <button type="submit" class="danger">
-                          Remove
-                        </button>
-                      </form>
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </table>
-          </section>
-          {seatsFull ? (
-            <p class="notice">
-              {limits.members === 1 ? 'This workspace is for one person.' : `All ${limits.members} seats are in use, counting pending invites.`}{' '}
-              {limitsUrl ? <a href={limitsUrl}>{limits.members === 1 ? 'Upgrade to invite your team' : 'Add more seats'}</a> : 'Remove someone or revoke an invite to invite someone new.'}
-            </p>
-          ) : (
-            <form method="post" action="/admin/invites" class="box row">
-              <span>Invite</span>
-              <input name="email" type="email" placeholder="name@company.com (optional)" aria-label="Email of the person you're inviting" style="flex:1;min-width:200px" />
-              <span>as</span>
-              <select name="role" style="width:auto">
-                <option value="member">member</option>
-                <option value="admin">admin</option>
-              </select>
-              <button type="submit">Invite</button>
-            </form>
-          )}
-          {invites.length > 0 && (
-            <section>
-              <strong>Pending invites</strong>
-              <table>
-                {invites.map((invite) => (
-                  <tr>
-                    <td>
-                      {invite.email ? `${invite.email} (${invite.role})` : `${invite.role} invite`}, expires {new Date(invite.expiresAt).toISOString().slice(0, 10)}
-                    </td>
-                    <td>
-                      <form method="post" action={`/admin/invites/${invite.id}/revoke`}>
-                        <button type="submit" class="secondary">
-                          Revoke
-                        </button>
-                      </form>
-                    </td>
-                  </tr>
-                ))}
-              </table>
-            </section>
-          )}
-        </>
-      )}
-      <Account user={user} external={external} canDisconnect={canDisconnectGithub} />
-      <Notifications user={user} projects={projects} {...notifications} saved={flash && 'saved' in flash ? flash.saved : null} />
-      <script nonce={nonce} dangerouslySetInnerHTML={{ __html: COPY_SCRIPT }} />
     </Page>
   );
 }

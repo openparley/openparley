@@ -213,7 +213,7 @@ export class SyncStore extends BaseStore {
     this.setState(this.split([...others, thread].sort((a, b) => a.createdAt - b.createdAt)));
   }
 
-  /** Threads from before environments existed have none and show everywhere. */
+  /** Threads made without an environment show everywhere. */
   private split(all: Thread[]): Pick<StoreState, 'threads' | 'elsewhere'> {
     this.all = all;
     const here = (t: Thread) => !t.environment || t.environment === this.environment;

@@ -8,7 +8,8 @@ import { hashToken } from './crypto';
 import { RateLimiter } from './rate-limit';
 import type { OAuthClient, OAuthTokens, Repo } from './repo';
 import { agentNameSchema } from './validation';
-import { ErrorBox, Page, type WebEnv } from './web';
+import { ErrorBox, Page } from './views';
+import type { WebEnv } from './web';
 
 // OAuth 2.1 as the MCP authorization spec asks for: this server is both the resource server (/mcp)
 // and its own authorization server. Clients register themselves (RFC 7591), use PKCE with S256, and

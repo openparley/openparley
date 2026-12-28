@@ -20,10 +20,11 @@ describe('docs for coding agents', () => {
     expect(generatedFiles(docsHtml)['docs.md']).toContain('## OpenParley\n\nFeedback on the UI lives in OpenParley threads');
   });
 
-  test('setup.md is the setup prompt with placeholders and tells the agent to ask for them', () => {
+  test('setup.md gets an agent connected and on to get_setup, without placeholders', () => {
     const setup = generatedFiles(docsHtml)['setup.md']!;
-    expect(setup).toContain('openparley.js?project=YOUR_PROJECT_KEY" defer');
-    expect(setup).toContain('ask the user for it');
+    expect(setup).toContain('claude mcp add --transport http openparley https://mcp.openparley.dev/mcp');
+    expect(setup).toContain('Call the `get_setup` tool');
+    expect(setup).not.toContain('YOUR');
   });
 
   test('refuses HTML it does not know how to convert', () => {

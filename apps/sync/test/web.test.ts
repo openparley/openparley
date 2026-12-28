@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import type { Mail } from '../src/mail';
-import { PUBLIC_URL, SETUP_TOKEN, SITE, codeIn, harness } from './harness';
+import { anchor, PUBLIC_URL, SETUP_TOKEN, SITE, codeIn, harness } from './harness';
 
 describe('first-run setup', () => {
   test('requires the setup token and only works once', async () => {
@@ -119,7 +119,7 @@ describe('signing in on a site', () => {
   test('an admin adds a new site in one click and is signed in there', async () => {
     const { owner, repo } = harness();
     const { b, project } = await owner();
-    const preview = 'http://localhost:5173';
+    const preview = 'https://pr-7.shop.test';
     const ask = await b.request(connect(project.id, preview));
     const html = await ask.text();
     expect(html).toContain('Add this site?');
@@ -137,6 +137,27 @@ describe('signing in on a site', () => {
     await b.post('/connect/allow', { project: project.id, origin: preview });
     expect((await b.post('/connect/allow', { project: project.id, origin: 'https://*.evil.test' })).status).toBe(400);
     expect(repo.findProject(project.id)!.origins).toEqual([SITE, preview]);
+  });
+
+  test('localhost needs no entry on the list, but always one click, from members too', async () => {
+    const { owner, invited, repo } = harness();
+    const { b, project } = await owner();
+    const local = 'http://localhost:5173';
+    const { b: member } = await invited(b, 'member', 'max@example.com');
+    for (const person of [b, member]) {
+      const html = await (await person.request(connect(project.id, local, `${local}/cart`))).text();
+      expect(html).toContain('Use OpenParley on localhost:5173?');
+      expect(codeIn(html)).toBeUndefined();
+      const fields = { project: project.id, origin: local, return: `${local}/cart` };
+      expect((await person.post('/connect/local', fields, { origin: 'https://evil.test' })).status).toBe(403);
+      const signedIn = await (await person.post('/connect/local', fields)).text();
+      expect(signedIn).toContain(`url=${local}/cart#openparley-code=`);
+    }
+    // Listed or not, it asks: any app on this computer can claim that address.
+    repo.updateProject(project.id, 'Shop', [SITE, local]);
+    expect(codeIn(await (await b.request(connect(project.id, local))).text())).toBeUndefined();
+    // Only loopback addresses get in this way.
+    expect(codeIn(await (await b.post('/connect/local', { project: project.id, origin: 'https://evil.test', return: 'https://evil.test/' })).text())).toBeUndefined();
   });
 
   test('a member asks for a site; admins get an email, add it from the admin page, and the member hears back', async () => {
@@ -177,28 +198,33 @@ describe('signing in on a site', () => {
     expect(repo.findProject(project.id)!.origins).not.toContain('https://other.test');
   });
 
-  test('production sites are a separate list, always allowed to sign in, and the one-click add never makes one', async () => {
-    const { owner, repo } = harness();
+  test('sites are added and removed one at a time; production is a choice the one-click add never makes', async () => {
+    const { owner, invited, repo } = harness();
     const { b, project } = await owner();
-    const preview = 'https://*.preview.shop.test';
-    await b.post(`/admin/projects/${project.id}`, { name: 'Shop', production: SITE, origins: `${SITE}\nhttp://localhost:5173\n${preview}` });
-    expect(repo.findProject(project.id)).toMatchObject({ production: [SITE], origins: [SITE, 'http://localhost:5173', preview] });
-    const html = await (await b.request('/admin')).text();
-    expect(html).toContain(`<textarea id="production-${project.id}" name="production" placeholder="https://www.example.com">${SITE}</textarea>`);
-    expect(html).toContain(`>http://localhost:5173\n${preview}</textarea>`);
+    const add = (origin: string, extra: Record<string, string> = {}) => b.post('/admin/sites', { project: project.id, origin, ...extra });
+    expect((await add('https://www.shop.test', { production: 'yes' })).status).toBe(303);
+    await add('https://*.preview.shop.test');
+    expect(repo.findProject(project.id)).toMatchObject({ production: ['https://www.shop.test'], origins: ['https://www.shop.test', SITE, 'https://*.preview.shop.test'] });
+    const html = await (await b.request('/admin?show=all')).text();
+    expect(html).toContain('Production: only signed-in teammates see OpenParley.');
+    expect(html).toContain('Remove https://*.preview.shop.test');
 
     await b.post('/connect/allow', { project: project.id, origin: 'https://staging.shop.test' });
-    expect(repo.findProject(project.id)).toMatchObject({ production: [SITE], origins: [SITE, 'http://localhost:5173', preview, 'https://staging.shop.test'] });
+    await b.post(`/admin/projects/${project.id}`, { name: 'Shop 2' });
+    expect(repo.findProject(project.id)).toMatchObject({ name: 'Shop 2', production: ['https://www.shop.test'] });
+    expect(repo.findProject(project.id)!.origins).toContain('https://staging.shop.test');
 
-    await b.post('/admin/projects', { name: 'Blog', production: 'https://blog.test' });
-    expect(repo.listProjects().at(-1)).toMatchObject({ production: ['https://blog.test'], origins: ['https://blog.test'] });
-    expect((await b.post('/admin/projects', { name: 'Bad', production: 'https://blog.test/path' })).status).toBe(400);
+    await add('https://www.shop.test', { action: 'remove' });
+    expect(repo.findProject(project.id)).toMatchObject({ production: [], origins: [SITE, 'https://*.preview.shop.test', 'https://staging.shop.test'] });
+
+    const member = await invited(b, 'member', 'max@example.com');
+    expect((await member.b.post('/admin/sites', { project: project.id, origin: 'https://evil.test' })).status).toBe(403);
   });
 
   test('a wildcard site signs in its subdomains', async () => {
     const { owner, repo } = harness();
     const { b, project } = await owner();
-    await b.post(`/admin/projects/${project.id}`, { name: 'Shop', origins: `${SITE}\nhttps://*.preview.shop.test` });
+    await b.post('/admin/sites', { project: project.id, origin: 'https://*.preview.shop.test' });
     expect(repo.findProject(project.id)!.origins).toEqual([SITE, 'https://*.preview.shop.test']);
     const res = await b.request(connect(project.id, 'https://pr-7.preview.shop.test'));
     expect(await res.text()).toContain('url=https://pr-7.preview.shop.test/#openparley-code=');
@@ -216,40 +242,43 @@ describe('signing in on a site', () => {
 
 
 describe('admin', () => {
-  test('validates project origins', async () => {
+  test('validates sites', async () => {
     const { owner, repo } = harness();
-    const { b } = await owner();
-    const res = await b.post('/admin/projects', { name: 'Bad', origins: 'https://example.com/path' });
+    const { b, project } = await owner();
+    const add = (origin: string) => b.post('/admin/sites', { project: project.id, origin });
+    const res = await add('https://example.com/path');
     expect(res.status).toBe(400);
     expect(await res.text()).toContain('without a path');
-    expect(await (await b.post('/admin/projects', { name: 'Broad', origins: 'https://*.com' })).text()).toContain('too broad');
-    await b.post('/admin/projects', { name: 'Two', origins: 'https://a.test\nhttp://localhost:5173 https://a.test' });
-    expect(repo.listProjects().at(-1)!.origins).toEqual(['https://a.test', 'http://localhost:5173']);
+    expect(await (await add('https://*.com')).text()).toContain('too broad');
+    expect((await add('')).status).toBe(400);
+    expect(repo.findProject(project.id)!.origins).toEqual([SITE]);
   });
 
-  test('each project offers a setup prompt for coding agents with its own values filled in', async () => {
+  test('shows how to start until the first thread, then the workspace', async () => {
     const { owner } = harness();
-    const { b, project } = await owner();
+    const { b, project, call } = await owner();
     const res = await b.request('/admin');
     const html = await res.text();
-    const tag = `&lt;script src=&quot;${PUBLIC_URL}/openparley.js?project=${project.id}&quot; defer&gt;&lt;/script&gt;`;
-    expect(html).toContain(`id="prompt-${project.id}"`);
-    expect(html).toContain(`id="snippet-${project.id}">${tag}</pre>`);
-    expect(html).toContain(tag);
-    expect(html).toContain(`claude mcp add --scope project --transport http openparley ${PUBLIC_URL}/mcp`);
-    expect(html).toContain('Production sites');
-    expect(html).not.toContain('YOUR_PROJECT_KEY');
-    expect(html).not.toContain('data-launcher=&quot;');
-    // The copy button's script must carry this response's CSP nonce, or the browser blocks it.
+    expect(html).toContain('Set up OpenParley here');
+    expect(html).toContain(`&lt;script src=&quot;${PUBLIC_URL}/openparley.js?project=${project.id}&quot; defer&gt;&lt;/script&gt;`);
+    expect(html).toContain('Waiting for your first thread');
+    // The page's script must carry this response's CSP nonce, or the browser blocks it.
     const nonce = res.headers.get('content-security-policy')!.match(/'nonce-([^']+)'/)![1];
     expect(html).toContain(`<script nonce="${nonce}">document.addEventListener(`);
+    expect(await (await b.request('/admin/started')).json()).toEqual({ started: false });
+
+    await call('POST', '/threads', { project: project.id, page: '/', anchor, body: 'First' });
+    expect(await (await b.request('/admin/started')).json()).toEqual({ started: true });
+    const after = await (await b.request('/admin')).text();
+    expect(after).not.toContain('Waiting for your first thread');
+    expect(after).toContain('Invite a teammate');
   });
 
   test('members cannot manage projects', async () => {
     const { owner, invited } = harness();
     const { b } = await owner();
     const member = await invited(b, 'member', 'mo@example.com');
-    expect((await member.b.post('/admin/projects', { name: 'X', origins: SITE })).status).toBe(403);
+    expect((await member.b.post('/admin/projects', { name: 'X' })).status).toBe(403);
   });
 
   test('invite links work exactly once', async () => {
@@ -311,7 +340,7 @@ describe('invites by email', () => {
     expect(mails[0]!.text).toContain(`Then you're on ${SITE} with OpenParley open`);
     const link = /(http:\/\/parley\.test\/invite\/[\w-]+)/.exec(mails[0]!.text)![1]!;
     expect(page).toContain(link);
-    expect(await (await b.request('/admin')).text()).toContain('pat@example.com (member)');
+    expect(await (await b.request('/admin?show=all')).text()).toMatch(/pat@example\.com<br\/><span class="muted">Invited as member/);
     expect(repo.listPendingInvites()[0]!.email).toBe('pat@example.com');
 
     // The invite page has the address filled in; joining goes straight to the site, signed in, OpenParley open.
@@ -337,15 +366,14 @@ describe('invites by email', () => {
     expect((await b.b.post('/admin/invites', { email: 'not an email', role: 'member' })).status).toBe(400);
   });
 
-  test('the sites list signs you in on the way; wildcards are skipped, someone\'s own computer comes last', async () => {
+  test('the sites list signs you in on the way; wildcards have no link, localhost is one line', async () => {
     const { owner, repo } = harness();
     const { b, project } = await owner();
     repo.updateProject(project.id, 'Shop', ['http://localhost:5173', SITE, 'https://*.preview.shop.test']);
-    const page = await (await b.request('/admin')).text();
-    const open = (origin: string) => `href="/connect?project=${project.id}&amp;origin=${encodeURIComponent(origin)}&amp;return=${encodeURIComponent(`${origin}/#openparley`)}"`;
-    expect(page).toContain(open(SITE));
-    expect(page.indexOf(open(SITE))).toBeLessThan(page.indexOf(open('http://localhost:5173')));
-    expect(page).toContain('http://localhost:5173 · only on the computer running it');
+    const page = await (await b.request('/admin?show=all')).text();
+    expect(page).toContain(`href="/connect?project=${project.id}&amp;origin=${encodeURIComponent(SITE)}&amp;return=${encodeURIComponent(`${SITE}/#openparley`)}"`);
+    expect(page).toContain('Always allowed. Asks before signing you in.');
+    expect(page).not.toContain('localhost:5173');
     expect(page).not.toContain('https%3A%2F%2F*.preview');
   });
 
@@ -370,15 +398,15 @@ describe('agents section', () => {
     expect(config).toEqual({ url: `${PUBLIC_URL}/mcp` });
     const vscode = /href="(vscode:mcp\/install\?[^"]+)"/.exec(html)![1]!;
     expect(JSON.parse(decodeURIComponent(vscode.slice('vscode:mcp/install?'.length)))).toEqual({ name: 'openparley', type: 'http', url: `${PUBLIC_URL}/mcp` });
-    expect(html).not.toContain('When it asks for a workspace');
   });
 
-  test('a host with a shared MCP URL: that URL everywhere agents connect, in the setup prompt too', async () => {
+  test('a host with a shared MCP URL: that URL everywhere agents connect', async () => {
     const { owner } = harness({ config: { mcpUrl: 'https://mcp.example.test/mcp' } });
     const { b } = await owner();
-    const html = await (await b.request('/admin')).text();
-    expect(html).toContain('claude mcp add --transport http openparley https://mcp.example.test/mcp');
-    expect(html).toContain('claude mcp add --scope project --transport http openparley https://mcp.example.test/mcp');
-    expect(html).toContain('When it asks for a workspace, pick <strong>parley</strong>');
+    for (const path of ['/admin', '/admin?show=all']) {
+      const html = await (await b.request(path)).text();
+      expect(html).toContain('claude mcp add --transport http openparley https://mcp.example.test/mcp');
+      expect(html).not.toContain(`${PUBLIC_URL}/mcp`);
+    }
   });
 });

@@ -160,9 +160,9 @@ describe('sign-in', () => {
 
     const owner = repo.listActiveUsers()[0]!;
     expect(repo.listAgentTokens(owner.id)).toMatchObject([{ name: 'Claude Code on laptop', clientId: client_id }]);
-    const admin = await (await b.request('/admin')).text();
+    const admin = await (await b.request('/admin?show=all')).text();
     expect(admin).toContain('Claude Code on laptop');
-    expect(admin).toContain('signed in');
+    expect(admin).toContain('last used just now');
     void app;
   });
 

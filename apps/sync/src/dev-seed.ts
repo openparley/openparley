@@ -12,7 +12,6 @@ export const DEV_USERS = [
   { name: 'Max Member', email: 'member@openparley.test', role: 'member' },
 ] as const;
 
-const siteOrigin = process.env.DEV_SITE_ORIGIN ?? 'http://localhost:3000';
 const db = openDatabase(loadConfig().databasePath);
 const repo = new Repo(db);
 
@@ -20,7 +19,5 @@ if (!repo.hasUsers()) {
   const passwordHash = await hashPassword(DEV_PASSWORD);
   for (const user of DEV_USERS) repo.createUser({ ...user, passwordHash });
 }
-const project = repo.findProject(DEV_PROJECT);
-if (!project) repo.createProject('Dev site', [siteOrigin], DEV_PROJECT);
-else if (!project.origins.includes(siteOrigin)) repo.updateProject(project.id, project.name, [...project.origins, siteOrigin]);
+if (!repo.findProject(DEV_PROJECT)) repo.createProject('Dev site', [], DEV_PROJECT);
 db.close();

@@ -18,11 +18,11 @@ describe('threads API', () => {
     const resolved = await call('PATCH', `/threads/${thread.id}`, { status: 'resolved' });
     expect(((await resolved.json()) as { thread: Thread }).thread.status).toBe('resolved');
 
-    const list = (await (await call('GET', `/threads?project=${project.id}&page=/checkout`)).json()) as { threads: Thread[] };
+    const list = (await (await call('GET', `/threads?project=${project.id}&environment=${encodeURIComponent(SITE)}&page=/checkout`)).json()) as { threads: Thread[] };
     expect(list.threads).toHaveLength(1);
     expect(list.threads[0]!.comments.map((c) => c.body)).toEqual(['Padding is off', 'Fixed in #123']);
 
-    const other = (await (await call('GET', `/threads?project=${project.id}&page=/`)).json()) as { threads: Thread[] };
+    const other = (await (await call('GET', `/threads?project=${project.id}&environment=production&page=/`)).json()) as { threads: Thread[] };
     expect(other.threads).toEqual([]);
   });
 
@@ -50,7 +50,7 @@ describe('threads API', () => {
     expect((await post({ environment: 'x'.repeat(201) })).status).toBe(400);
     expect((await post({ revision: '' })).status).toBe(400);
 
-    const list = (await (await call('GET', `/threads?project=${project.id}&page=/`)).json()) as { threads: Thread[] };
+    const list = (await (await call('GET', `/threads?project=${project.id}&environment=preview&page=/`)).json()) as { threads: Thread[] };
     expect(list.threads.map((t) => t.environment)).toEqual([SITE, 'preview']);
   });
 
@@ -69,9 +69,7 @@ describe('threads API', () => {
       ((await (await call('GET', `/threads?project=${project.id}&${query}`)).json()) as { threads: Thread[] }).threads.map((t) => `${t.environment} ${t.page}`);
     expect(await list(`environment=${encodeURIComponent(SITE)}&page=/`)).toEqual([`${SITE} /product`, `${SITE} /`, 'production /']);
     expect(await list('environment=production&page=/product')).toEqual([`${SITE} /product`, 'production /', 'production /pricing']);
-    // What overlays from before environment-wide lists ask for.
-    expect(await list('page=/')).toEqual([`${SITE} /`, 'production /']);
-    expect((await call('GET', `/threads?project=${project.id}`)).status).toBe(400);
+    expect((await call('GET', `/threads?project=${project.id}&page=/`)).status).toBe(400);
 
     expect((await post({ page: '/', search: 'id=2' })).status).toBe(400);
     expect((await post({ page: '/', hash: '#section' })).status).toBe(400);

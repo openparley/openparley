@@ -76,7 +76,7 @@ export function harness(
     const b = browser();
     await b.post('/setup', { token: SETUP_TOKEN, name: 'Olivia Owner', email: 'olivia@example.com', password: 'correct horse battery' });
     // Setup starts the owner off with one project; the tests' shop is that one.
-    await b.post(`/admin/projects/${repo.listProjects()[0]!.id}`, { name: 'Shop', origins: SITE });
+    repo.updateProject(repo.listProjects()[0]!.id, 'Shop', [SITE]);
     const project = repo.listProjects()[0]!;
     return { b, project, call: api(await b.connect(project.id)) };
   }

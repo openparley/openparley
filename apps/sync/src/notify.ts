@@ -81,7 +81,7 @@ export class Notifier {
     this.channels = options.channels;
     this.quietMs = options.quietMs ?? 60_000;
     this.maxWaitMs = options.maxWaitMs ?? Math.max(10 * 60_000, this.quietMs);
-    this.settingsUrl = `${options.publicUrl}/admin#notifications`;
+    this.settingsUrl = `${options.publicUrl}/admin/settings#notifications`;
     this.now = options.now ?? Date.now;
   }
 

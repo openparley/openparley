@@ -1,7 +1,7 @@
 import type { Database } from 'bun:sqlite';
 import type { Anchor, Author, Comment, Role, Thread, ThreadStatus } from '@openparley/protocol';
 import { hashToken, openWithToken, randomId, randomToken, sealWithToken } from './crypto';
-import { allows } from './origins';
+import { allows, isLoopback, isOrigin } from './origins';
 
 export interface User {
   id: string;
@@ -201,11 +201,7 @@ export class Repo {
   /** Called after anything a host mirroring the member list cares about changes (who, role, email, GitHub). */
   onMembersChanged: (() => void) | null = null;
 
-  constructor(private readonly db: Database) {
-    // Accounts from before mention names existed get one on first open.
-    const missing = db.query<{ id: string; name: string }, []>('SELECT id, name FROM users WHERE handle IS NULL ORDER BY created_at').all();
-    for (const user of missing) db.query('UPDATE users SET handle = $handle WHERE id = $id').run({ id: user.id, handle: this.freeHandle(user.name) });
-  }
+  constructor(private readonly db: Database) {}
 
   // --- users -------------------------------------------------------------
 
@@ -391,19 +387,22 @@ export class Repo {
     return { agent, token };
   }
 
-  listAgentTokens(userId: string): AgentToken[] {
+  /** One person's agents, or everyone's (null). */
+  listAgentTokens(userId: string | null): Array<AgentToken & { userName: string }> {
     return this.db
-      .query<{ id: string; user_id: string; name: string; created_at: number; last_used_at: number | null; client_id: string | null }, { userId: string; now: number }>(
-        `SELECT id, user_id, name, created_at, last_used_at, client_id FROM agent_tokens
-         WHERE user_id = $userId AND (refresh_expires_at IS NULL OR refresh_expires_at > $now) ORDER BY created_at`,
+      .query<{ id: string; user_id: string; user_name: string; name: string; created_at: number; last_used_at: number | null; client_id: string | null }, { userId: string | null; now: number }>(
+        `SELECT a.id, a.user_id, users.name AS user_name, a.name, a.created_at, a.last_used_at, a.client_id
+         FROM agent_tokens a JOIN users ON users.id = a.user_id
+         WHERE ($userId IS NULL OR a.user_id = $userId) AND users.removed_at IS NULL
+           AND (a.refresh_expires_at IS NULL OR a.refresh_expires_at > $now) ORDER BY a.created_at`,
       )
       .all({ userId, now: Date.now() })
-      .map((row) => ({ id: row.id, userId: row.user_id, name: row.name, createdAt: row.created_at, lastUsedAt: row.last_used_at, clientId: row.client_id }));
+      .map((row) => ({ userName: row.user_name, id: row.id, userId: row.user_id, name: row.name, createdAt: row.created_at, lastUsedAt: row.last_used_at, clientId: row.client_id }));
   }
 
-  /** Only the token's own user can revoke it. */
-  deleteAgentToken(id: string, userId: string): void {
-    this.db.query('DELETE FROM agent_tokens WHERE id = $id AND user_id = $userId').run({ id, userId });
+  /** Null for `userId`: whoever it belongs to (admins). */
+  deleteAgentToken(id: string, userId: string | null): void {
+    this.db.query('DELETE FROM agent_tokens WHERE id = $id AND ($userId IS NULL OR user_id = $userId)').run({ id, userId });
   }
 
   /** The user and agent a token belongs to (records the use), or null for unknown tokens and removed users. */
@@ -630,7 +629,9 @@ export class Repo {
   }
 
   /** Whether any project lists this origin, exactly or through a wildcard. */
+  /** Whether pages on `origin` may call the API. Any local app may: getting a token there still takes a click on `/connect`. */
   originAllowed(origin: string): boolean {
+    if (isOrigin(origin) && isLoopback(origin)) return true;
     return this.listProjects().some((project) => allows(project.origins, origin));
   }
 
@@ -731,17 +732,17 @@ export class Repo {
   // --- threads -----------------------------------------------------------
 
   /**
-   * What the overlay shows: every thread in the environment (and those from before environments, which
-   * show everywhere), plus the threads on `page` made in other environments.
+   * What the overlay shows: every thread in the environment (and those made without one, outside a
+   * browser), plus the threads on `page` made in other environments.
    */
-  listThreads(projectId: string, scope: { environment?: string; page?: string }): Thread[] {
+  listThreads(projectId: string, scope: { environment: string; page?: string }): Thread[] {
     const rows = this.db
-      .query<ThreadRow, { projectId: string; environment: string | null; page: string | null }>(
+      .query<ThreadRow, { projectId: string; environment: string; page: string | null }>(
         `${THREAD_SELECT} WHERE t.project_id = $projectId
-           AND (($environment IS NOT NULL AND (t.environment = $environment OR t.environment IS NULL)) OR t.page = $page)
+           AND (t.environment = $environment OR t.environment IS NULL OR t.page = $page)
          ORDER BY t.created_at, t.rowid`,
       )
-      .all({ projectId, environment: scope.environment ?? null, page: scope.page ?? null });
+      .all({ projectId, environment: scope.environment, page: scope.page ?? null });
     return this.withComments(rows);
   }
 

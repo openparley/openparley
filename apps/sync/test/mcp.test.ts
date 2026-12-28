@@ -41,7 +41,7 @@ describe('MCP endpoint', () => {
     expect((await raw({ jsonrpc: '2.0', method: 'notifications/initialized' })).status).toBe(202);
     expect((await rpc('ping')).result).toEqual({});
     const { tools } = (await rpc('tools/list')).result;
-    expect(tools.map((t: { name: string }) => t.name)).toEqual(['list_threads', 'get_thread', 'reply_to_thread', 'resolve_thread', 'reopen_thread']);
+    expect(tools.map((t: { name: string }) => t.name).sort()).toEqual(['list_threads', 'get_thread', 'reply_to_thread', 'resolve_thread', 'reopen_thread', 'get_setup'].sort());
     expect(tools[0].inputSchema.type).toBe('object');
     // Directories require both on every tool; nothing an agent can do here is destructive.
     for (const tool of tools) {
@@ -112,6 +112,18 @@ describe('MCP endpoint', () => {
     expect((await tool('get_thread', { id: byBody['On the shop'].id })).structuredContent.thread).toMatchObject({ environment: SITE, revision: 'a1b2c3d' });
   });
 
+  test('get_setup gives the script tag for the project; with several projects it asks which', async () => {
+    const { tool, repo, project } = await setup();
+    const tag = `<script src="${PUBLIC_URL}/openparley.js?project=${project.id}" defer></script>`;
+    expect((await tool('get_setup')).structuredContent).toMatchObject({ scriptTag: tag });
+    const blog = repo.createProject('Blog', []);
+    const ask = (await tool('get_setup')).content[0].text;
+    expect(ask).not.toContain('scriptTag');
+    expect(ask).toContain(blog.id);
+    expect((await tool('get_setup', { project: project.id })).structuredContent.scriptTag).toBe(tag);
+    expect((await tool('get_setup', { project: 'nope' })).isError).toBe(true);
+  });
+
   test('tool errors come back as results the agent can read', async () => {
     const { tool, rpc } = await setup();
     const missing = await tool('get_thread', { id: 'nope' });
@@ -156,26 +168,30 @@ describe('agent tokens', () => {
     expect(res.status).toBe(401);
   });
 
-  test('each user sees and revokes only their own agents; removing a user disables theirs', async () => {
+  test('members see and disconnect only their own agents, admins see everyone\'s; removing a user disables theirs', async () => {
     const { b, invited, raw, repo } = await setup();
     const ping = { jsonrpc: '2.0', id: 1, method: 'ping' };
     const member = await invited(b, 'member', 'max@example.com');
     const memberToken = await connectAgent(member.b, 'Cursor');
     expect((await raw(ping, { authorization: `Bearer ${memberToken}` })).status).toBe(200);
 
-    const ownerPage = await (await b.request('/admin')).text();
-    expect(ownerPage).toContain('Revoke Claude Code');
-    expect(ownerPage).not.toContain('Revoke Cursor');
-    const memberPage = await (await member.b.request('/admin')).text();
-    expect(memberPage).toContain('Revoke Cursor');
+    const ownerPage = await (await b.request('/admin?show=all')).text();
+    expect(ownerPage).toContain('Disconnect Claude Code');
+    expect(ownerPage).toContain('Disconnect Cursor');
+    expect(ownerPage).toContain('Connected by max');
+    const memberPage = await (await member.b.request('/admin?show=all')).text();
+    expect(memberPage).toContain('Disconnect Cursor');
+    expect(memberPage).not.toContain('Disconnect Claude Code');
     expect(memberPage).toContain('last used');
 
     const max = repo.listActiveUsers().find((u) => u.email === 'max@example.com')!;
-    const cursor = repo.listAgentTokens(max.id)[0]!;
-    await b.post(`/admin/agents/${cursor.id}/revoke`, {});
-    expect(repo.listAgentTokens(max.id)).toHaveLength(1);
-
     const owner = repo.listActiveUsers().find((u) => u.role === 'owner')!;
+    await member.b.post(`/admin/agents/${repo.listAgentTokens(owner.id)[0]!.id}/revoke`, {});
+    expect(repo.listAgentTokens(owner.id)).toHaveLength(1);
+    await b.post(`/admin/agents/${repo.listAgentTokens(max.id)[0]!.id}/revoke`, {});
+    expect(repo.listAgentTokens(max.id)).toHaveLength(0);
+    await connectAgent(member.b, 'Cursor');
+
     await b.post(`/admin/members/${max.id}`, { action: 'remove', confirm: 'yes' });
     expect((await raw(ping, { authorization: `Bearer ${memberToken}` })).status).toBe(401);
     expect(repo.listAgentTokens(max.id)).toHaveLength(0);
@@ -188,6 +204,6 @@ describe('agent tokens', () => {
     const { b } = await setup();
     expect((await b.post('/admin/agents', { name: '  ' })).status).toBe(400);
     expect((await b.post('/admin/agents', { name: 'x'.repeat(41) })).status).toBe(400);
-    expect(await (await b.request('/admin')).text()).not.toContain('opa_');
+    expect(await (await b.request('/admin/settings')).text()).not.toContain('opa_');
   });
 });

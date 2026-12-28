@@ -48,13 +48,12 @@ export function apiRoutes(repo: Repo, limits: Limits, notifier: Notifier): Hono<
   });
 
   // `environment`: all its threads, on every page. `page`: that page's threads from every environment.
-  // Overlays before environment-wide lists send only `page`.
   api.get('/threads', (c) => {
     const projectId = c.req.query('project') ?? '';
     const page = pageSchema.optional().safeParse(c.req.query('page'));
-    const environment = environmentSchema.optional().safeParse(c.req.query('environment'));
-    if (!page.success || !environment.success || (!page.data && !environment.data)) {
-      return c.json({ error: 'A valid environment or page path is required.' }, 400);
+    const environment = environmentSchema.safeParse(c.req.query('environment'));
+    if (!page.success || !environment.success) {
+      return c.json({ error: 'A valid environment is required.' }, 400);
     }
     if (!repo.findProject(projectId)) return c.json({ error: 'Unknown project.' }, 404);
     return c.json<ThreadsResponse>({ threads: repo.listThreads(projectId, { environment: environment.data, page: page.data }) });

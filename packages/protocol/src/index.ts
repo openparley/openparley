@@ -43,7 +43,7 @@ export interface Thread {
   page: string;
   /**
    * The page's query string when the thread was made, without tracking parameters and sorted by key
-   * (`?id=2&tab=specs`). Absent when there was none, and on threads from before it was recorded.
+   * (`?id=2&tab=specs`). Absent when there was none.
    */
   search?: string;
   /** A route hash (`#/settings`, `#!/x`) when the thread was made. Plain `#section` hashes aren't kept. */
@@ -51,7 +51,7 @@ export interface Thread {
   /**
    * Where it was made: the page's origin (`https://staging.example.com`), or the site's
    * `data-environment` label. Threads show in their own environment by default. Absent on threads
-   * from before environments existed and on links-only threads; those show everywhere.
+   * without a server (the demo's share links); those show everywhere.
    */
   environment?: string;
   /** The site's `data-revision` when the thread was made (e.g. a commit SHA). Informational only. */

@@ -12,7 +12,6 @@ const syncEnv = {
   PORT: String(SYNC_PORT),
   PUBLIC_URL: `http://localhost:${SYNC_PORT}`,
   DATABASE_PATH: join(root, 'apps/sync/data/dev.db'),
-  DEV_SITE_ORIGIN: `http://localhost:${SITE_PORT}`,
   // Invites and notifications go to this log; a short quiet period so notifications show up quickly.
   MAIL_LOG: '1',
   NOTIFY_QUIET_SECONDS: '10',

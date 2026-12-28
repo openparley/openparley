@@ -48,7 +48,7 @@ describe('hand-off from a trusted front door', () => {
     const res = await handoff(b, {}, '/admin', token);
     expect(res.status).toBe(302);
     expect(res.headers.get('location')).toBe('/admin');
-    expect(await (await b.request('/admin')).text()).toContain('Olivia · owner');
+    expect(await (await b.request('/admin/settings')).text()).toContain('Olivia · owner');
     expect((await handoff(browser(), {}, '/admin', token)).status).toBe(400);
     // `next` stays on this server.
     expect((await handoff(browser(), { githubId: '7' }, 'https://evil.test/')).headers.get('location')).toBe('/admin');
@@ -71,9 +71,9 @@ describe('hand-off from a trusted front door', () => {
   test('a signed-in person connects GitHub; a GitHub account belongs to one person', async () => {
     const { repo, browser, owner, invited, handoff } = setup();
     const { b } = await owner();
-    expect(await (await b.request('/admin')).text()).toContain('Connect GitHub');
+    expect(await (await b.request('/admin/settings')).text()).toContain('Connect GitHub');
     expect((await handoff(b, { githubId: '7', githubLogin: 'olivia-dev' })).status).toBe(302);
-    expect(await (await b.request('/admin')).text()).toContain('olivia-dev');
+    expect(await (await b.request('/admin/settings')).text()).toContain('olivia-dev');
 
     const mia = await invited(b, 'member', 'mia@example.com');
     expect((await handoff(mia.b, { githubId: '7' })).status).toBe(400);
@@ -134,7 +134,7 @@ describe('confirming an email address', () => {
   test('a link sent to the address confirms it; opening it alone does nothing', async () => {
     const { repo, owner, mails, browser } = setup();
     const { b } = await owner();
-    expect(await (await b.request('/admin')).text()).toContain('Send the confirmation email');
+    expect(await (await b.request('/admin/settings')).text()).toContain('Send the confirmation email');
     expect(await (await b.post('/admin/email-confirmation', {})).text()).toContain('sent a link to olivia@example.com');
     const link = /(http:\/\/\S+\/confirm-email\/\S+)/.exec(mails.at(-1)!.text)![1]!;
     expect(mails.at(-1)!.to).toBe('olivia@example.com');
@@ -146,7 +146,7 @@ describe('confirming an email address', () => {
     expect(await (await anyone.post(path, {})).text()).toContain('is confirmed');
     expect(repo.findActiveUserByEmail('olivia@example.com')!.emailVerified).toBe(true);
     expect((await anyone.post(path, {})).status).toBe(404);
-    expect(await (await b.request('/admin')).text()).not.toContain('Send the confirmation email');
+    expect(await (await b.request('/admin/settings')).text()).not.toContain('Send the confirmation email');
   });
 });
 
