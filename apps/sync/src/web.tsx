@@ -166,7 +166,8 @@ export function webRoutes({ repo, config, setupToken, clientIp, authorize, maile
     if (!repo.hasUsers()) return c.redirect('/setup');
     const next = safeNext(c.req.query('next'));
     if (c.get('user')) return c.redirect(next);
-    return c.html(<LoginPage privacyUrl={config.privacyUrl} next={next} external={external} account={account} passwords={passwords} />);
+    if (!passwords && account) return c.redirect(account(next));
+    return c.html(<LoginPage privacyUrl={config.privacyUrl} next={next} external={external} account={account} />);
   });
 
   web.post('/login', async (c) => {
@@ -176,14 +177,14 @@ export function webRoutes({ repo, config, setupToken, clientIp, authorize, maile
     const next = safeNext(String(form.next ?? ''));
     const key = `${clientIp(c)}|${email}`;
     if (limiter.blocked(key)) {
-      return c.html(<LoginPage privacyUrl={config.privacyUrl} next={next} email={email} external={external} account={account} passwords error="Too many attempts. Wait a few minutes and try again." />, 429);
+      return c.html(<LoginPage privacyUrl={config.privacyUrl} next={next} email={email} external={external} account={account} error="Too many attempts. Wait a few minutes and try again." />, 429);
     }
     const user = repo.findActiveUserByEmail(email);
     // Accounts without a password (GitHub only) never match one.
     const valid = await verifyPassword(String(form.password ?? ''), user?.passwordHash || DUMMY_HASH);
     if (!user || !user.passwordHash || !valid) {
       limiter.fail(key);
-      return c.html(<LoginPage privacyUrl={config.privacyUrl} next={next} email={email} external={external} account={account} passwords error="That email and password don't match." />, 401);
+      return c.html(<LoginPage privacyUrl={config.privacyUrl} next={next} email={email} external={external} account={account} error="That email and password don't match." />, 401);
     }
     limiter.reset(key);
     signIn(c, user);
@@ -332,7 +333,13 @@ export function webRoutes({ repo, config, setupToken, clientIp, authorize, maile
     const token = getCookie(c, COOKIE);
     if (token) repo.deleteSession(token);
     deleteCookie(c, COOKIE, { path: '/' });
-    return c.redirect('/login');
+    if (passwords) return c.redirect('/login');
+    // The front door may still know this browser, so /login could sign it straight back in.
+    return c.html(
+      <Message title="You're signed out">
+        <a href="/login">Sign in again</a>
+      </Message>,
+    );
   });
 
   // --- signing in on a site --------------------------------------------------
@@ -693,29 +700,22 @@ function LoginPage(props: {
   error?: string;
   external: External;
   account: ((next: string) => string) | null;
-  passwords: boolean;
 }) {
-  const { privacyUrl, next, email, error, external, account, passwords } = props;
+  const { privacyUrl, next, email, error, external, account } = props;
   return (
     <Page title="Sign in">
       <h1>Sign in to OpenParley</h1>
       <ErrorBox error={error} />
       <ExternalButton external={external} next={next} />
-      {passwords ? (
-        <>
-          <form method="post" action="/login" class="box">
-            <input type="hidden" name="next" value={next} />
-            <label for="email">Email</label>
-            <input id="email" name="email" type="email" required autocomplete="email" value={email} autofocus />
-            <label for="password">Password</label>
-            <input id="password" name="password" type="password" required autocomplete="current-password" />
-            <button type="submit">Sign in</button>
-          </form>
-          <AccountLink account={account} next={next} text="No password?" />
-        </>
-      ) : (
-        <EmailLinkButton account={account} next={next} />
-      )}
+      <form method="post" action="/login" class="box">
+        <input type="hidden" name="next" value={next} />
+        <label for="email">Email</label>
+        <input id="email" name="email" type="email" required autocomplete="email" value={email} autofocus />
+        <label for="password">Password</label>
+        <input id="password" name="password" type="password" required autocomplete="current-password" />
+        <button type="submit">Sign in</button>
+      </form>
+      <AccountLink account={account} next={next} text="No password?" />
       <p class="muted">No account? Ask an admin of this server for an invite link.</p>
       <PrivacyLine privacyUrl={privacyUrl} />
     </Page>

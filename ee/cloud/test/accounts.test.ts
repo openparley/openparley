@@ -148,13 +148,14 @@ describe('Cloud accounts', () => {
     expect((await mia.go(`${CONTROL}/workspaces`)).html).toContain('acme.parley.test · member');
   });
 
-  test('"Continue with GitHub" on a workspace without a matching account says so', async () => {
+  test('signing in on a workspace without a matching account says so', async () => {
     const { cloud } = makeCloud();
     const { url } = await workspace(cloud, 'acme', 'someone@else.test');
     const stranger = browser(cloud);
     const login = await stranger.go(`${url}/login`);
-    const start = /href="(https:\/\/cloud\.parley\.test\/auth\/github\?[^"]+)"/.exec(login.html)![1]!.replaceAll('&amp;', '&');
-    const res = await stranger.go(start);
+    expect(login.url).toStartWith(`${CONTROL}/login?workspace=`);
+    const start = /href="([^"]*\/auth\/github\?[^"]+)"/.exec(login.html)![1]!.replaceAll('&amp;', '&');
+    const res = await stranger.go(new URL(start, CONTROL).href);
     expect(res.res.status).toBe(403);
     expect(res.html).toContain('no account for GitHub account olivia-dev');
   });
@@ -212,7 +213,7 @@ describe('renaming a workspace', () => {
     // A form posted from the old address passes the CSRF check; one from another site still fails it.
     const form = { method: 'POST', body: 'action=x', headers: { 'content-type': 'application/x-www-form-urlencoded' } };
     const fromAlias = await cloud.fetch(new Request('https://acme.parley.test/logout', { ...form, headers: { ...form.headers, origin: 'https://acme.parley.test' } }));
-    expect(fromAlias.status).toBe(302);
+    expect(fromAlias.status).toBe(200);
     const forged = await cloud.fetch(new Request('https://acme.parley.test/logout', { ...form, headers: { ...form.headers, origin: 'https://evil.test' } }));
     expect(forged.status).toBe(403);
 

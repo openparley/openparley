@@ -220,9 +220,13 @@ describe('starting a workspace', () => {
     expect(page).toContain('By continuing');
     for (const path of ['/terms', '/dpa', '/privacy', '/imprint']) expect(page).toContain(`href="https://openparley.test${path}"`);
 
-    cloud.provision({ slug: 'acme', name: 'Acme' }, { email: 'owner@example.com' });
-    const login = await (await cloud.fetch(new Request(`https://acme.${DOMAIN}/login`))).text();
-    expect(login).toContain('href="https://openparley.test/privacy"');
+    const acme = cloud.provision({ slug: 'acme', name: 'Acme' }, { email: 'owner@example.com' });
+    const host = `https://acme.${DOMAIN}`;
+    const handoff = await cloud.fetch(new Request(cloud.handoffUrl(acme, cloud.accounts.fromEmail('owner@example.com')), { redirect: 'manual' }));
+    const cookie = handoff.headers.getSetCookie().map((set) => set.split(';')[0]).join('; ');
+    const made = await cloud.fetch(new Request(`${host}/admin/invites`, { method: 'POST', body: new URLSearchParams({ role: 'member' }), headers: { cookie, origin: host } }));
+    const invite = /\/invite\/[\w-]+/.exec(await made.text())![0];
+    expect(await (await cloud.fetch(new Request(host + invite))).text()).toContain('href="https://openparley.test/privacy"');
   });
 
   test('without SITE_URL (development) there are no legal links', async () => {

@@ -168,10 +168,10 @@ describe('isolation', () => {
     const { cloud } = makeCloud();
     const acme = await workspace(cloud, 'acme');
     const anonymous = browser(cloud, 'acme');
-    const login = await (await anonymous.request('/login')).text();
-    expect(login).not.toContain('type="password"');
-    expect(login).toContain(`href="https://cloud.${DOMAIN}/login?workspace=`);
-    expect(login).toContain('Email me a sign-in link');
+    const login = await anonymous.request('/login?next=/admin/settings');
+    expect(login.status).toBe(302);
+    expect(login.headers.get('location')).toStartWith(`https://cloud.${DOMAIN}/login?workspace=`);
+    expect(login.headers.get('location')).toEndWith('next=%2Fadmin%2Fsettings');
     expect((await anonymous.post('/login', { email: 'owner@example.com', password: 'x' })).status).toBe(404);
     expect((await anonymous.request('/setup')).status).toBe(302);
 
@@ -180,6 +180,12 @@ describe('isolation', () => {
     expect(page).not.toContain('type="password"');
     expect(page).toContain('Join with an emailed link');
     expect((await anonymous.post(`/invite/${invite}`, { name: 'M', email: 'm@example.com', password: 'correct horse battery' })).status).toBe(404);
+
+    // Signing out ends on a page, not on the front door that would sign this browser straight back in.
+    const out = await acme.b.post('/logout', {});
+    expect(out.status).toBe(200);
+    expect(await out.text()).toContain('signed out');
+    expect((await acme.b.request('/admin')).status).toBe(302);
   });
 });
 
