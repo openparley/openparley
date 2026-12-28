@@ -131,6 +131,9 @@ describe('MCP endpoint', () => {
     expect(missing.content[0].text).toContain('No thread with id nope');
     expect((await tool('reply_to_thread', { id: 'x', body: '   ' })).isError).toBe(true);
     expect((await tool('list_threads', { limit: 1000 })).isError).toBe(true);
+    const unknownProject = await tool('list_threads', { project: 'nope' });
+    expect(unknownProject.isError).toBe(true);
+    expect(unknownProject.content[0].text).toContain('No project with id nope');
     expect((await rpc('tools/call', { name: 'delete_thread', arguments: {} })).error?.code).toBe(-32602);
     expect((await rpc('resources/list')).error?.code).toBe(-32601);
   });

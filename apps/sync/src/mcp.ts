@@ -256,6 +256,7 @@ export function mcpRoutes(repo: Repo, config: Config, notifier: Notifier): Hono<
       }
       case 'list_threads': {
         const { status, project, page, environment, limit } = input as z.infer<(typeof TOOLS)['list_threads']['input']>;
+        if (project && !projects.has(project)) throw new ToolError(`No project with id ${project}. Leave project out to list threads from every project, or call get_setup to see the project ids.`);
         const threads = repo.listThreadsForAgent({ status, projectId: project, page, environment, limit });
         return { threads: threads.map((thread) => summary(thread, projects.get(thread.projectId))) };
       }
