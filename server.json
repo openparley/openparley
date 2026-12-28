@@ -1,0 +1,25 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "dev.openparley/openparley",
+  "title": "OpenParley",
+  "description": "Website feedback for coding agents: read comments left on page elements, reply and resolve them.",
+  "version": "1.0.0",
+  "websiteUrl": "https://openparley.dev/docs#agents",
+  "repository": {
+    "url": "https://github.com/openparley/openparley",
+    "source": "github"
+  },
+  "icons": [
+    {
+      "src": "https://openparley.dev/brand/avatar-512.png",
+      "mimeType": "image/png",
+      "sizes": ["512x512"]
+    }
+  ],
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://mcp.openparley.dev/mcp"
+    }
+  ]
+}
