@@ -107,6 +107,7 @@ describe('registration', () => {
     expect((await register({ token_endpoint_auth_method: 'private_key_jwt' })).body.error).toBe('invalid_client_metadata');
     const ok = await register();
     expect(ok.res.status).toBe(201);
+    expect((await register({ client_name: 'Claude Code (openparley)' })).body.client_name).toBe('Claude Code');
     expect(ok.body).toMatchObject({ client_name: 'Claude Code', redirect_uris: [REDIRECT], token_endpoint_auth_method: 'none' });
     expect(ok.body.client_secret).toBeUndefined();
   });

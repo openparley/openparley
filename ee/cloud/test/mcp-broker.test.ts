@@ -90,7 +90,7 @@ async function register(cloud: Cloud) {
     new Request(`${CONTROL}/oauth/register`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ client_name: 'Claude Code', redirect_uris: [REDIRECT], token_endpoint_auth_method: 'none' }),
+      body: JSON.stringify({ client_name: 'Claude Code (openparley)', redirect_uris: [REDIRECT], token_endpoint_auth_method: 'none' }),
     }),
   );
   expect(res.status).toBe(201);

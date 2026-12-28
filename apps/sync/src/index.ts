@@ -4,7 +4,7 @@ export { githubConfig, loadConfig, type Config, type Limits } from './config';
 export { confirmedEmails, signAssertion, verifyAssertion, type Identity } from './assertion';
 export { githubAuthorizeUrl, githubIdentity, type GithubApp } from './github';
 export { hashToken, randomToken } from './crypto';
-export { continueTo, destination, pkceChallenge, redirectMatches, redirectUriProblem } from './oauth';
+export { cleanName, continueTo, destination, pkceChallenge, redirectMatches, redirectUriProblem } from './oauth';
 export { openInstance, type Instance } from './instance';
 export { logMailer, resendMailer, type Mail, type MailConfig, type Mailer } from './mail';
 export { RateLimiter } from './rate-limit';

@@ -59,9 +59,9 @@
           coding agent picks it up, makes the change and replies too.
         </p>
         <p>Connect your coding agent, in your app's repository:</p>
-        <pre><code>claude mcp add --transport http openparley https://mcp.openparley.dev/mcp</code></pre>
+        <pre><code>claude mcp add --transport http openparley https://mcp.openparley.dev/mcp &amp;&amp; claude mcp login openparley</code></pre>
         <ol>
-          <li>In Claude Code, run <code>/mcp</code>, pick openparley and choose Authenticate. Your browser opens: sign in and approve. If you're new, that also makes your free workspace. Pi, Codex, Cursor or another agent? <a href="#agents">Their commands</a>.</li>
+          <li>That's for Claude Code. Your browser opens: sign in and approve. If you're new, that also makes your free workspace. Pi, Codex, Cursor or another agent? <a href="#agents">Their commands</a>.</li>
           <li>Tell your agent: "Set up OpenParley here". It shows you where the script tag goes, adds it when you say yes, and adds a short section to your <code>AGENTS.md</code> so later sessions know how to work through threads.</li>
           <li>Open your app, click <strong>Sign in</strong> in the corner, press <kbd>C</kbd>, click an element and write. That's a thread.</li>
           <li>Tell your agent: "work through the open threads".</li>
@@ -93,6 +93,10 @@
           "work through the open OpenParley threads".
         </p>
         {{AGENT_COMMANDS}}
+        <p>
+          In Windows PowerShell 5, run the two commands one by one. In Claude Code before 2.1.186, sign in with <code>/mcp</code> instead of
+          <code>claude mcp login</code>.
+        </p>
         <h3 id="editors">Cursor and VS Code</h3>
         <p>
           One click: <a href="cursor://anysphere.cursor-deeplink/mcp/install?name=openparley&amp;config=eyJ1cmwiOiJodHRwczovL21jcC5vcGVucGFybGV5LmRldi9tY3AifQ%3D%3D">Add to Cursor</a> or <a href="vscode:mcp/install?%7B%22name%22%3A%22openparley%22%2C%22type%22%3A%22http%22%2C%22url%22%3A%22https%3A%2F%2Fmcp.openparley.dev%2Fmcp%22%7D">Add to VS Code</a>.

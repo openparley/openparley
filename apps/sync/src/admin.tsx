@@ -8,7 +8,7 @@ import type { Notifier } from './notify';
 import { allows, connectUrl, isLoopback, isOrigin, isWildcard, parseOriginEntry } from './origins';
 import { RateLimiter } from './rate-limit';
 import { NOTIFY_LEVELS, type AgentToken, type Invite, type NotificationSettings, type NotifyLevel, type Project, type Repo, type SiteRequest, type User } from './repo';
-import { AGENTS, SETUP_REQUEST, scriptTag } from './setup-prompt';
+import { AGENTS, connectCommand, SETUP_REQUEST, scriptTag } from './setup-prompt';
 import { agentNameSchema, emailSchema, handleSchema, nameSchema } from './validation';
 import { COPY_SCRIPT, ErrorBox, Message, Page } from './views';
 import type { External, WebEnv as Env } from './web';
@@ -410,18 +410,23 @@ function Copyable({ id, text }: { id: string; text: string }) {
 function ConnectAgent({ mcpUrl }: { mcpUrl: string }) {
   return (
     <>
-      <Copyable id="mcp-command" text={`claude mcp add --transport http openparley ${mcpUrl}`} />
+      <Copyable id="mcp-command" text={connectCommand(AGENTS[0]!, mcpUrl)} />
       <p class="muted" style="margin:8px 0 0">
-        In Claude Code, then run <code>/mcp</code> and choose Authenticate. Or add to <a href={cursorInstall(mcpUrl)}>Cursor</a> ·{' '}
+        For Claude Code; it opens your browser to sign in. Or add to <a href={cursorInstall(mcpUrl)}>Cursor</a> ·{' '}
         <a href={vscodeInstall(mcpUrl)}>VS Code</a>
       </p>
       <details>
         <summary>Pi, Codex or another agent</summary>
-        {AGENTS.filter((agent) => agent.name !== 'Claude Code').map(({ name, add, signIn }) => (
+        {AGENTS.slice(1).map((agent) => (
           <p>
-            <strong>{name}</strong>
+            <strong>{agent.name}</strong>
             <br />
-            <code>{add(mcpUrl)}</code>, then <code>{signIn}</code>
+            <code>{connectCommand(agent, mcpUrl)}</code>
+            {agent.inside && (
+              <>
+                , then <code>{agent.inside}</code> in {agent.name}
+              </>
+            )}
           </p>
         ))}
         <p>

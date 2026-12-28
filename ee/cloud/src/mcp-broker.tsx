@@ -1,7 +1,7 @@
 /** @jsxImportSource hono/jsx */
 import type { Database } from 'bun:sqlite';
 import { LIMITS } from '@openparley/protocol';
-import { continueTo, COPY_SCRIPT, destination, hashToken, randomToken, RateLimiter, redirectMatches, redirectUriProblem, SETUP_REQUEST } from '@openparley/sync';
+import { cleanName, continueTo, COPY_SCRIPT, destination, hashToken, randomToken, RateLimiter, redirectMatches, redirectUriProblem, SETUP_REQUEST } from '@openparley/sync';
 import { Hono, type Context } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { cors } from 'hono/cors';
@@ -183,7 +183,7 @@ export function brokerRoutes(cloud: Cloud) {
         return oauthError(c, 'invalid_client_metadata', 'token_endpoint_auth_method must be none, client_secret_post or client_secret_basic.');
       }
       registrations.fail(ip);
-      const name = typeof body.client_name === 'string' ? body.client_name.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 100) || 'MCP client' : 'MCP client';
+      const name = cleanName(body.client_name) || 'MCP client';
       const { client, secret } = store.registerClient(name, uris as string[], method !== 'none');
       return c.json(
         {

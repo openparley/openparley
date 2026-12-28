@@ -1,17 +1,16 @@
 // Generated parts of the site, shared by the build (production) and serve.ts (dev and e2e), so both
 // serve the same thing. The setup prompt and AGENTS.md snippet come from the sync server's source.
-import { AGENTS, AGENTS_SNIPPET, connectPrompt } from '../../apps/sync/src/setup-prompt';
+import { AGENTS, AGENTS_SNIPPET, connectCommand, connectPrompt } from '../../apps/sync/src/setup-prompt';
 import { renderLegal } from './legal';
 import { articleToMarkdown } from './markdown';
 
 const escapeHtml = (text: string) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
 const MCP_URL = 'https://mcp.openparley.dev/mcp';
-const agentCommands = AGENTS.map(({ name, add, signIn, then }) => {
-  const inside = signIn.startsWith('/');
-  const commands = inside ? add(MCP_URL) : `${add(MCP_URL)}\n${signIn}`;
-  const next = inside ? `<p>Then, in ${name}, run <code>${signIn}</code>${then ? `, ${then}` : ''}.</p>` : '';
-  return `<h3 id="${name.toLowerCase().replaceAll(' ', '-')}">${name}</h3>\n<pre><code>${escapeHtml(commands)}</code></pre>\n${next}`;
+const agentCommands = AGENTS.map((agent) => {
+  const { name, inside } = agent;
+  const next = inside ? `<p>Then, in ${name}, run <code>${inside}</code>.</p>` : '';
+  return `<h3 id="${name.toLowerCase().replaceAll(' ', '-')}">${name}</h3>\n<pre><code>${escapeHtml(connectCommand(agent, MCP_URL))}</code></pre>\n${next}`;
 }).join('\n');
 
 /** Fills `{{AGENT_COMMANDS}}`, `{{AGENTS_SNIPPET}}` and the `{{legal.*}}` business details in a page. */

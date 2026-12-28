@@ -22,7 +22,7 @@ fieldset{border:0;padding:0;margin:12px 0 0}legend{font-weight:600;margin-bottom
 .button.github{background:#14181f;border-color:#14181f}button.secondary,.button.secondary{background:#fff;color:#14181f;border-color:#cfc3a8}
 .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.row>*{margin:0}.or{display:flex;gap:12px;align-items:center;color:#5e6672;margin:16px 0 0}.or::before,.or::after{content:'';flex:1;border-top:1px solid #e7dec9}
 table{width:100%;border-collapse:collapse}td{padding:10px 4px;border-top:1px solid #e7dec9;vertical-align:middle}tr:first-child td{border-top:0}td.actions{text-align:right}td.actions .button{margin:0}
-.copy{display:flex;gap:8px;align-items:center}.copy pre{flex:1;min-width:0;margin:0}.copy button{margin:0;flex:none}
+.copy{display:flex;gap:8px;align-items:center}.copy pre{flex:1;min-width:0;margin:0;word-break:normal;overflow-wrap:anywhere}.copy button{margin:0;flex:none}
 `;
 
 /** `aside` sits in the header next to the logo (the signed-in account, Sign out). */

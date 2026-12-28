@@ -402,8 +402,9 @@ function authenticateClient(c: Context, repo: Repo, form: Record<string, string 
   return secret && hashToken(secret) === client.secretHash ? client : null;
 }
 
-function cleanName(value: unknown): string {
-  return typeof value === 'string' ? value.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 100) : '';
+/** A client's own name, for people to read. Claude Code adds the name it has for this server, as in "Claude Code (openparley)". */
+export function cleanName(value: unknown): string {
+  return typeof value === 'string' ? value.replace(/[\u0000-\u001f\u007f]/g, '').replace(/\s*\(openparley\)\s*$/i, '').trim().slice(0, 100) : '';
 }
 
 function oauthError(c: Context, error: string, description: string, status: 400 | 401 | 429 = 400) {
