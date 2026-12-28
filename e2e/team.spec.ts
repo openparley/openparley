@@ -1,10 +1,18 @@
-import { expect, request, test, type BrowserContext, type Page } from '@playwright/test';
-import { SITE_URL, SYNC_URL } from './playwright.config';
+import { expect, request, test, type APIRequestContext, type BrowserContext, type Page } from '@playwright/test';
+import { SITE_URL, STAGING_URL, SYNC_URL } from './playwright.config';
 
 test.describe.configure({ mode: 'serial' });
 
 let projectId = '';
 let inviteLink = '';
+
+/** Makes a project with these sites, as a signed-in admin, and returns its key. */
+async function createProject(admin: APIRequestContext, name: string, sites: string[] = [], production = false): Promise<string> {
+  await admin.post('/admin/projects', { form: { name } });
+  const project = [...(await (await admin.get('/admin/settings')).text()).matchAll(/action="\/admin\/projects\/([\w-]+)"/g)].at(-1)![1]!;
+  for (const origin of sites) await admin.post('/admin/sites', { form: { project, origin, ...(production ? { production: 'yes' } : {}) } });
+  return project;
+}
 
 test.beforeAll(async () => {
   const admin = await request.newContext({ baseURL: SYNC_URL, extraHTTPHeaders: { origin: SYNC_URL } });
@@ -12,9 +20,7 @@ test.beforeAll(async () => {
   // Setup only succeeds on a fresh database; signing in covers repeated runs against the same server.
   await admin.post('/setup', { form: { token: 'e2e-setup', ...owner } });
   await admin.post('/login', { form: owner });
-  await admin.post('/admin/projects', { form: { name: 'Shop', origins: SITE_URL } });
-  const projects = [...(await (await admin.get('/admin')).text()).matchAll(/openparley\.js\?project=([\w-]+)/g)];
-  projectId = projects.at(-1)![1]!;
+  projectId = await createProject(admin, 'Shop', [SITE_URL]);
   inviteLink = /(http:\/\/localhost:4174\/invite\/[\w-]+)/.exec(await (await admin.post('/admin/invites', { form: { role: 'member' } })).text())![1]!;
   await admin.dispose();
 });
@@ -36,6 +42,8 @@ async function signIn(page: Page, credentials?: { email: string; password: strin
     await page.getByLabel('Password').fill(credentials.password);
     await page.getByRole('button', { name: 'Sign in' }).click();
   }
+  // The test site runs on localhost, which always asks for one click.
+  await page.getByRole('button', { name: 'Continue' }).click();
   await expect(page.getByRole('toolbar', { name: 'OpenParley' }).getByRole('button', { name: 'Comment' })).toBeVisible();
   // The code it came back with is gone from the address bar.
   expect(page.url()).not.toContain('openparley-code');
@@ -63,6 +71,7 @@ test('teammates see and answer each other’s threads', async ({ browser }) => {
   await invite.getByLabel('Email').fill(`max+${Date.now()}@example.com`);
   await invite.getByLabel('Password').fill('another long password');
   await invite.getByRole('button', { name: 'Create account' }).click();
+  await invite.getByRole('button', { name: 'Continue' }).click();
   await expect(invite).toHaveURL(`${SITE_URL}/`);
 
   const member = await teamPage(memberContext);
@@ -140,6 +149,8 @@ test('a coding agent answers a thread over MCP, and the overlay shows it as the 
   await admin.getByLabel('Email').fill('olivia@example.com');
   await admin.getByLabel('Password').fill('correct horse battery');
   await admin.getByRole('button', { name: 'Sign in' }).click();
+  await admin.goto(`${SYNC_URL}/admin/settings`);
+  await admin.getByText('Agent tokens').first().click();
   await admin.getByLabel('Agent name').fill('Claude Code');
   await admin.getByRole('button', { name: 'Create a token' }).click();
   const command = (await admin.locator('.ok pre').textContent())!;
@@ -165,8 +176,8 @@ test('a coding agent answers a thread over MCP, and the overlay shows it as the 
   await expect(card.getByText('Changed the button label in team.html')).toBeVisible();
   await expect(card.getByText('agent · Olivia')).toBeVisible();
 
-  await admin.goto(`${SYNC_URL}/admin`);
-  await expect(admin.getByText(/last used \d{4}-\d{2}-\d{2}/)).toBeVisible();
+  await admin.goto(`${SYNC_URL}/admin?show=all`);
+  await expect(admin.getByRole('row', { name: 'Claude Code' }).first()).toContainText('last used');
   await context.close();
 });
 
@@ -211,8 +222,8 @@ test('an agent signs in with OAuth: sign in, approve, and the code it gets back 
   });
   expect((await res.json()).result.isError).toBeFalsy();
 
-  await page.goto(`${SYNC_URL}/admin`);
-  await expect(page.getByRole('row', { name: agentName })).toContainText(/signed in \d{4}-\d{2}-\d{2}/);
+  await page.goto(`${SYNC_URL}/admin?show=all`);
+  await expect(page.getByRole('row', { name: agentName })).toContainText('Connected by Olivia');
 });
 
 test('threads stay in the environment they were made in; other environments are one click away', async ({ browser }) => {
@@ -220,8 +231,7 @@ test('threads stay in the environment they were made in; other environments are 
   const other = SITE_URL.replace('localhost', '127.0.0.1');
   const admin = await request.newContext({ baseURL: SYNC_URL, extraHTTPHeaders: { origin: SYNC_URL } });
   await admin.post('/login', { form: { email: 'olivia@example.com', password: 'correct horse battery' } });
-  await admin.post('/admin/projects', { form: { name: 'Environments', origins: `${SITE_URL}\n${other}` } });
-  const project = [...(await (await admin.get('/admin')).text()).matchAll(/openparley\.js\?project=([\w-]+)/g)].at(-1)![1]!;
+  const project = await createProject(admin, 'Environments');
   await admin.dispose();
 
   const context = await browser.newContext();
@@ -294,12 +304,11 @@ test('a team link to a thread on another page goes there and opens it', async ({
   await context.close();
 });
 
-test('an admin adds a new site from the sign-in window in one click', async ({ browser }) => {
-  const other = SITE_URL.replace('localhost', '127.0.0.1');
+test('an admin adds a new site from the sign-in page in one click', async ({ browser }) => {
+  const other = STAGING_URL;
   const admin = await request.newContext({ baseURL: SYNC_URL, extraHTTPHeaders: { origin: SYNC_URL } });
   await admin.post('/login', { form: { email: 'olivia@example.com', password: 'correct horse battery' } });
-  await admin.post('/admin/projects', { form: { name: 'One click', origins: SITE_URL } });
-  const project = [...(await (await admin.get('/admin')).text()).matchAll(/openparley\.js\?project=([\w-]+)/g)].at(-1)![1]!;
+  const project = await createProject(admin, 'One click');
   await admin.dispose();
 
   const context = await browser.newContext();
@@ -325,8 +334,7 @@ test.describe('on a production site', () => {
   test.beforeAll(async () => {
     const admin = await request.newContext({ baseURL: SYNC_URL, extraHTTPHeaders: { origin: SYNC_URL } });
     await admin.post('/login', { form: owner });
-    await admin.post('/admin/projects', { form: { name: 'Live shop', production: SITE_URL } });
-    liveProject = [...(await (await admin.get('/admin')).text()).matchAll(/openparley\.js\?project=([\w-]+)/g)].at(-1)![1]!;
+    liveProject = await createProject(admin, 'Live shop', [SITE_URL], true);
     await admin.dispose();
   });
 

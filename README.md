@@ -32,7 +32,7 @@ Try it on [openparley.dev](https://openparley.dev): press <kbd>C</kbd> on the pa
 
 ## Use it
 
-**Cloud.** [Start free](https://cloud.openparley.dev/signup), paste the script tag from the admin page and connect your agent. The [docs](https://openparley.dev/docs#start) walk through it.
+**Cloud.** Run `claude mcp add --transport http openparley https://mcp.openparley.dev/mcp`, sign in, and tell your agent "Set up OpenParley here". Or [start without an agent](https://cloud.openparley.dev/). The [docs](https://openparley.dev/docs#start) walk through it.
 
 **Self-host.** Requires [Bun](https://bun.sh) 1.4 or Docker.
 

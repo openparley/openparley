@@ -17,10 +17,12 @@
   <body>
     <header class="wrap nav">
       <a class="brand" href="/"><img src="/brand/logo-light.svg" alt="OpenParley" width="165" height="40" /></a>
-      <a href="/#try">Try it</a>
+      <a href="/#how">How it works</a>
+      <a href="/#team">Team</a>
       <a href="/#pricing">Pricing</a>
       <a href="/docs">Docs</a>
       <a href="https://github.com/openparley/openparley">GitHub</a>
+      <a class="nav-start" href="https://cloud.openparley.dev/">Start free</a>
     </header>
     <div class="wrap legal">
       <nav aria-label="Legal">
@@ -78,22 +80,22 @@
         <h2 id="signup">Signing up for OpenParley Cloud</h2>
         <ul>
           <li>
-            <strong>What:</strong> the workspace name and address you choose, your email address, and the plan. While you sign up, a cookie
-            (<code>openparley_signup</code>, 7 days) makes sure only your browser is shown your workspace's setup link.
+            <strong>What:</strong> your workspace's name and address (made from your GitHub username or email address; you can change them), your email
+            address, and the plan.
           </li>
           <li>
-            <strong>Why:</strong> to create your workspace, send you the confirmation and setup emails, and contact you about your workspace and
+            <strong>Why:</strong> to create your workspace and contact you about your workspace and
             plan (the email address becomes the workspace's billing contact). Legal basis: performing our agreement with you.
           </li>
           <li>
-            <strong>Polar:</strong> when you confirm a workspace or start a paid plan, we give Polar Software, Inc. your email address, workspace
+            <strong>Polar:</strong> when your workspace is made or you start a paid plan, we give Polar Software, Inc. your email address, workspace
             name and workspace address, so you can upgrade and manage billing. Polar is our merchant of record: it sells you the subscription
             and processes payment details, tax details and invoices as a separate controller, under
             <a href="https://polar.sh/legal/privacy">Polar's privacy policy</a>. We never see your card details. Polar sends us updates about
             your subscription, which we keep as billing records.
           </li>
           <li>
-            <strong>How long:</strong> sign-ups that never become a workspace are deleted 30 days after the link expires. The billing contact is
+            <strong>How long:</strong> the billing contact is
             kept while the workspace exists. Billing records are kept for seven years, because Dutch tax law requires it.
           </li>
         </ul>
@@ -149,7 +151,6 @@
         <table>
           <tr><th>Name</th><th>Where</th><th>What for</th><th>How long</th></tr>
           <tr><td><code>openparley_session</code> (cookie)</td><td>Your workspace's address</td><td>Keeps you signed in</td><td>30 days</td></tr>
-          <tr><td><code>openparley_signup</code> (cookie)</td><td>cloud.openparley.dev</td><td>Shows the setup link only to the browser that signed up</td><td>7 days</td></tr>
           <tr><td><code>openparley_account</code> (cookie)</td><td>cloud.openparley.dev</td><td>Keeps you signed in to your OpenParley account</td><td>30 days</td></tr>
           <tr><td><code>openparley_github</code> (cookie)</td><td>cloud.openparley.dev and your workspace's address</td><td>Ties a GitHub sign-in to the browser that started it</td><td>10 minutes</td></tr>
           <tr>

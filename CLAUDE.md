@@ -17,9 +17,9 @@ bun run typecheck   # tsc for every package and the e2e suite
 bun run e2e         # Playwright (Chromium): site :4173, throwaway sync :4174, cloud :4175, fake Polar :4176
 bun run dev         # site :3000 (+ /team playground), seeded team server :3001, overlay rebuilt on change
                     # accounts: owner@openparley.test / member@openparley.test, password openparley-dev
-bun run dev:cloud   # Cloud on :4000 with a fake Polar on :4010; sign up at http://cloud.localhost:4000,
+bun run dev:cloud   # Cloud on :4000 with a fake Polar on :4010; sign in at http://cloud.localhost:4000,
                     # workspaces at http://<slug>.localhost:4000, emails go to the log
-bun run cloud create acme "Acme" --owner you@example.com   # provision a workspace (also: list, suspend, resume, limits, owner, upgrade-link)
+bun run cloud create acme "Acme" --owner you@example.com   # provision a workspace (also: list, suspend, resume, limits, owner)
 ```
 
 Before calling a change done: `bun run typecheck && bun run test && bun run e2e`. For UI changes, also look at it: write a throwaway Playwright spec that takes screenshots, read the images, then delete the spec.
@@ -32,7 +32,7 @@ Before calling a change done: `bun run typecheck && bun run test && bun run e2e`
 | `packages/overlay` | MIT | The embeddable UI. `dist/openparley.js` is a ~1 KB loader (`src/loader.ts` + `src/gate.ts`) that fetches the content-hashed `openparley-app-<hash>.js` (Preact in a shadow root) only when needed. |
 | `packages/brand` | MIT (fonts: OFL) | Logos (`logo-light.svg` for light backgrounds, `logo-dark.svg` for dark, `icon.svg`), self-hosted Plus Jakarta Sans, and Instrument Serif Italic (site headings only: one emphasised phrase per heading). Served under `/brand/` by the site and the team server. |
 | `apps/sync` | MIT | Self-hosted team server (OpenParley Sync): Hono + `bun:sqlite`, one process + one SQLite file = one organization. Also a library (`createApp`, `openInstance`) used by Cloud. |
-| `apps/site` | MIT | Static landing page (with the browser-only demo: no server, threads in links) and docs. `site.js` loads the `dogfood` workspace instead when a browser opens it with `?dogfood=true` (`?dogfood=false` to leave). `apps/site/dev/` holds dev-only pages, never built. For coding agents it serves `llms.txt` and generates `docs.md`, `setup.md` and `llms-full.txt` from `docs.html` and the setup prompt (`apps/sync/src/setup-prompt.ts`, also on each project's admin page). |
+| `apps/site` | MIT | Static landing page (with the browser-only demo: no server, threads in links) and docs. `site.js` loads the `dogfood` workspace instead when a browser opens it with `?dogfood=true` (`?dogfood=false` to leave). `apps/site/dev/` holds dev-only pages, never built. For coding agents it serves `llms.txt` and generates `docs.md`, `setup.md` and `llms-full.txt` from `docs.html` and `apps/sync/src/setup-prompt.ts` (which also answers the `get_setup` MCP tool). |
 | `ee/cloud` | Enterprise | OpenParley Cloud: one process routes `<slug>.<domain>` to an unmodified Sync instance per workspace (own SQLite file), plus a control plane (`control.db`). |
 | `e2e` | MIT | Playwright tests; `e2e/fixtures/` are test pages served by the site server. |
 

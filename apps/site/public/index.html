@@ -30,14 +30,17 @@
   <body class="home">
     <header class="wrap nav">
       <a class="brand" href="/"><img src="/brand/logo-light.svg" alt="OpenParley" width="165" height="40" /></a>
-      <a href="#try">Try it</a>
+      <a href="#how">How it works</a>
+      <a href="#team">Team</a>
       <a href="#pricing">Pricing</a>
       <a href="/docs">Docs</a>
       <a href="https://github.com/openparley/openparley">GitHub</a>
+      <a class="nav-start" href="https://cloud.openparley.dev/">Start free</a>
     </header>
 
     <main>
       <div class="wrap hero" data-beat>
+        <p class="kicker">Open source · works with Claude Code and Cursor</p>
         <div class="hero-title">
           <h1>Stop describing. <em>Start pointing.</em></h1>
           <span class="s-outline" aria-hidden="true"></span>
@@ -72,14 +75,16 @@
         <p>
           Comment on any element of your live site. Teammates reply in the thread; your coding agent reads it, ships the fix and replies too.
         </p>
+        <pre class="connect"><code>claude mcp add --transport http openparley https://mcp.openparley.dev/mcp</code></pre>
         <div class="cta">
-          <a class="button" href="https://cloud.openparley.dev/signup">Start free</a>
-          <a class="button ghost" href="#try">Try it on this page</a>
+          <a class="button ghost" href="cursor://anysphere.cursor-deeplink/mcp/install?name=openparley&amp;config=eyJ1cmwiOiJodHRwczovL21jcC5vcGVucGFybGV5LmRldi9tY3AifQ%3D%3D">Add to Cursor</a>
+          <a class="button ghost" href="vscode:mcp/install?%7B%22name%22%3A%22openparley%22%2C%22type%22%3A%22http%22%2C%22url%22%3A%22https%3A%2F%2Fmcp.openparley.dev%2Fmcp%22%7D">Add to VS Code</a>
+          <a class="plain" href="https://cloud.openparley.dev/">or start without an agent</a>
         </div>
-        <p class="small">Open source. Self-host it for free, or let us run it.</p>
+        <p class="small">Or <span class="mouse-only">press <kbd>C</kbd> and click</span><span class="touch-only">tap the parrot, then</span> anything on this page.</p>
       </div>
 
-      <section>
+      <section id="how">
         <div class="wrap">
           <h2>Point at it. <em>Your agent fixes it.</em></h2>
           <p>No more “the second button in the header, no, the other one”. The thread sits on the element, so everyone, people and agents, knows exactly what you mean.</p>
@@ -150,7 +155,7 @@
         </div>
       </section>
 
-      <section>
+      <section id="team">
         <div class="wrap">
           <h2>Your whole product team, <em>on the same element</em></h2>
           <p>Everyone who reviews the product points at the real thing instead of screenshots, mockups and tickets. Their feedback lands where the developer's agent can act on it.</p>
@@ -235,21 +240,19 @@
 
       <section>
         <div class="wrap">
-          <h2>Set up <em>in two steps</em></h2>
-          <p>Add the script tag from your workspace to your site. It shows on local dev and every preview deploy; on production only signed-in teammates load OpenParley, and every other visitor downloads a 1 KB loader.</p>
+          <h2>Your agent <em>sets it up</em></h2>
+          <p>Connect your coding agent. The first time, it signs in through your browser; that also makes your free workspace.</p>
+          <pre><code>claude mcp add --transport http openparley https://mcp.openparley.dev/mcp</code></pre>
+          <p>Then tell it:</p>
+          <pre><code>Set up OpenParley here</code></pre>
+          <p>It puts one script tag in your app's page head, after asking you. The same tag works on local dev, on every preview deploy and on production, where only signed-in teammates load OpenParley.</p>
           <div class="s-setup" data-beat>
             <pre><code>&lt;script src="https://you.openparley.dev/openparley.js?project=…"
         defer&gt;&lt;/script&gt;</code></pre>
             <span class="s-pin" aria-hidden="true">5</span>
             <div class="s-bubble s-note" aria-hidden="true"><span class="s-av av-daan">DB</span><div><p class="s-meta"><b>Daan · Development</b></p><p>Visitors get a 1 KB loader. Only signed-in teammates load the rest.</p></div></div>
           </div>
-          <p>Then connect your coding agent. It signs in through your browser the first time.</p>
-          <pre><code>claude mcp add --transport http openparley https://mcp.openparley.dev/mcp</code></pre>
-          <p>
-            Or hand both steps to your coding agent: every project in your workspace has a setup prompt to paste into Claude Code, Cursor or
-            Codex. It puts the tag where your framework defines the page head and connects itself (<a href="/docs#agent-setup">how it works</a>).
-          </p>
-          <p>Invite your team from the workspace. See the <a href="/docs">docs</a> for everything else.</p>
+          <p>No agent? <a href="https://cloud.openparley.dev/">Start free</a> and paste the tag yourself. The <a href="/docs">docs</a> cover everything else.</p>
         </div>
       </section>
 
@@ -261,7 +264,7 @@
               <h3>Free</h3>
               <p class="amount">$0</p>
               <p>For you, one teammate and your coding agents. Unlimited threads and projects.</p>
-              <a class="button" href="https://cloud.openparley.dev/signup?plan=free">Start free</a>
+              <a class="button" href="https://cloud.openparley.dev/">Start free</a>
             </div>
             <div class="card s-team-plan" data-beat>
               <h3>Team</h3>
@@ -278,7 +281,7 @@
                   <div><p class="s-meta"><b>OpenParley</b> <span class="s-chip">team</span> 2d</p><p>No: per workspace. Unlimited members, and the first 31 days are free.</p></div>
                 </div>
               </div>
-              <a class="button" href="https://cloud.openparley.dev/signup?plan=team">Start a trial</a>
+              <a class="button" href="https://cloud.openparley.dev/">Start a trial</a>
             </div>
             <div class="card">
               <h3>Self-host</h3>
@@ -293,7 +296,7 @@
       <section class="closing">
         <div class="wrap">
           <h2>Conversations for humans and agents, <em>on every page of your product.</em></h2>
-          <a class="button highlight" href="https://cloud.openparley.dev/signup">Start free</a>
+          <a class="button highlight" href="https://cloud.openparley.dev/">Start free</a>
         </div>
       </section>
     </main>

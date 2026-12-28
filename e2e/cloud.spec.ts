@@ -20,24 +20,22 @@ test('a provisioned cloud workspace works end to end, and can be paused', async 
   const workspace = `http://${slug}.localhost:${CLOUD_PORT}`;
   expect(cli('create', slug, 'Acme Inc', '--owner', 'olivia@acme.test', '--members', '5')).toContain('/open/');
 
-  // The owner signs in on the workspace with a Cloud account for that email: no password, no setup link.
+  // The owner signs in on the workspace with a Cloud account for that email: no password.
   const context = await browser.newContext();
   const admin = await context.newPage();
   await admin.goto(`${workspace}/admin`);
   await expect(admin.getByLabel('Password')).toHaveCount(0);
   await continueWithGithub(admin, 'olivia-dev');
   await expect(admin).toHaveURL(`${workspace}/admin`);
-  // The owner starts with a project; listing the site is all it takes.
-  await admin.getByLabel('Other sites').first().fill(SITE_URL);
-  await admin.getByRole('button', { name: 'Save' }).first().click();
-  const project = /openparley\.js\?project=([\w-]+)/.exec((await admin.locator('pre').first().textContent())!)![1]!;
+  const project = /openparley\.js\?project=([\w-]+)/.exec(await admin.content())![1]!;
 
   // On their website, the overlay talks to the cloud workspace.
   const site = await context.newPage();
   await site.goto(`${SITE_URL}/team.html?project=${project}&server=${encodeURIComponent(workspace)}`);
   await site.getByRole('button', { name: /^Show threads/ }).click();
-  // Signed in to the workspace already, so Sign in comes straight back.
+  // Signed in to the workspace already; localhost needs no setup, only one click.
   await site.getByRole('button', { name: 'Sign in' }).click();
+  await site.getByRole('button', { name: 'Continue' }).click();
   await expect(site.getByRole('toolbar', { name: 'OpenParley' }).getByRole('button', { name: 'Comment' })).toBeVisible();
   await site.keyboard.press('c');
   await site.locator('#cta').click();
@@ -48,107 +46,53 @@ test('a provisioned cloud workspace works end to end, and can be paused', async 
   // Pausing the workspace takes effect on the next request: people land on its page on the control plane.
   cli('suspend', slug);
   await admin.goto(`${workspace}/admin`);
-  await expect(admin).toHaveURL(`http://cloud.localhost:${CLOUD_PORT}/workspaces/${slug}`);
+  await expect(admin).toHaveURL(new RegExp(`^http://cloud\\.localhost:${CLOUD_PORT}/workspaces/[\\w-]+$`));
   await expect(admin.getByRole('heading', { name: 'Acme Inc is paused' })).toBeVisible();
-  // Without a billing contact there is nothing to renew; the overlay's API calls get a plain 402.
-  await expect(admin.getByRole('button', { name: /renewal link/ })).toHaveCount(0);
+  // The overlay's API calls get a plain 402.
   expect((await admin.request.get(`${workspace}/api/me`)).status()).toBe(402);
   cli('resume', slug);
   await admin.goto(`${workspace}/admin`);
-  await expect(admin.getByLabel('Name', { exact: true }).first()).toHaveValue('Acme Inc');
+  await expect(admin.getByRole('heading', { name: 'Acme Inc' })).toBeVisible();
   await context.close();
 });
 
-test('self-serve sign-up: sign in, checkout, open; a revoked subscription drops it to Free; the billing contact upgrades again', async ({ page, request }) => {
+test('free is for two; Team lifts that, and an ended subscription drops the workspace back to Free', async ({ page, request }) => {
   const control = `http://cloud.localhost:${CLOUD_PORT}`;
-  const email = 'mia@acme.test';
+  // Signing in is all it takes: the workspace is made and opened.
   await page.goto(control);
-  await page.getByRole('link', { name: 'Start with Team', exact: true }).click();
-  // A workspace belongs to a Cloud account, so sign-up starts by signing in.
   await continueWithGithub(page, 'mia-dev');
+  await expect(page).toHaveURL(/^http:\/\/mia-dev(-\d+)?\.localhost:\d+\/admin$/);
+  const workspace = new URL(page.url()).origin;
+  await expect(page.getByRole('heading', { name: 'Set up OpenParley' })).toBeVisible();
 
-  // The address follows the name until someone chooses one.
-  await page.getByLabel('Company or project name').fill('Globex Corp');
-  await expect(page.locator('#address')).toHaveText('globex-corp');
-  const slug = `globex${Date.now().toString(36)}`;
-  await page.getByText('Change').click();
-  await page.getByLabel('Address').fill(slug);
-  await expect(page.locator('#address')).toHaveText(slug);
-  await expect(page.getByRole('radio', { name: /^Team/ })).toBeChecked();
-  await page.getByRole('button', { name: 'Create workspace' }).click();
+  // One teammate fits on Free, a third person doesn't.
+  await page.goto(`${workspace}/admin?show=all`);
+  await page.getByText('Invite a teammate').click();
+  await page.getByRole('button', { name: 'Invite', exact: true }).click();
+  const invite = (await page.locator('#invite-link').textContent())!;
+  expect(invite).toContain(`${workspace}/invite/`);
+  await page.goto(`${workspace}/admin?show=all`);
+  await expect(page.getByText('Invite a teammate')).toHaveCount(0);
+  await page.getByRole('link', { name: 'Upgrade to invite more teammates' }).click();
 
+  // The plan page, Polar's checkout, and back; the page refreshes itself until the webhook has arrived.
+  await expect(page.getByRole('heading', { name: 'mia-dev is on Free' })).toBeVisible();
+  const plan = page.url();
+  await page.getByRole('button', { name: 'Upgrade to Team' }).click();
   await expect(page).toHaveURL(new RegExp(`^${FAKE_POLAR_URL}/checkout/`));
   await page.getByRole('button', { name: 'Pay' }).click();
+  await expect(page.getByRole('heading', { name: 'mia-dev is on Team' })).toBeVisible({ timeout: 15_000 });
+  await page.goto(`${workspace}/admin?show=all`);
+  await expect(page.getByText('Invite a teammate')).toBeVisible();
 
-  // Back on Cloud; the page refreshes itself until the webhook has provisioned the workspace.
-  await expect(page).toHaveURL(new RegExp(`^${control}/signup/done`));
-  await expect(page.getByRole('heading', { name: 'Your workspace is ready' })).toBeVisible({ timeout: 15_000 });
-  await page.getByRole('link', { name: 'Open Globex Corp' }).click();
-
-  const workspace = `http://${slug}.localhost:${CLOUD_PORT}`;
-  await expect(page).toHaveURL(`${workspace}/admin`);
-  await expect(page.getByRole('heading', { name: 'Projects', exact: true })).toBeVisible();
-
-  // The subscription ends (Polar revokes it): the workspace keeps working on the Free plan.
-  const [subscription] = await (await request.get(`${FAKE_POLAR_URL}/test/subscriptions?email=${encodeURIComponent(email)}`)).json();
+  // The subscription ends (Polar revokes it): the workspace keeps working on Free, and can upgrade again.
+  const [subscription] = await (await request.get(`${FAKE_POLAR_URL}/test/subscriptions?email=${encodeURIComponent('mia@acme.test')}`)).json();
   await request.post(`${FAKE_POLAR_URL}/test/subscriptions/${subscription.id}`, { data: { status: 'canceled' } });
   await expect(async () => {
-    await page.goto(`${control}/workspaces/${slug}`);
-    await expect(page.getByRole('heading', { name: 'Globex Corp is on the free plan' })).toBeVisible({ timeout: 1000 });
+    await page.goto(plan);
+    await expect(page.getByText('Team subscription has ended')).toBeVisible({ timeout: 1000 });
   }).toPass({ timeout: 15_000 });
-  await expect(page.getByText('Team subscription has ended')).toBeVisible();
-  await page.getByRole('button', { name: /^Email an upgrade link to m•••@acme\.test$/ }).click();
-  await expect(page.getByRole('status')).toContainText('emailed a link');
-
-  // The link from that email (here from the operator CLI, since mail goes to the server log).
-  const link = /(http:\/\/cloud\.localhost\S+\/renew\?token=\S+)/.exec(cli('upgrade-link', slug))![1]!;
-  await page.goto(link);
-  await page.getByRole('button', { name: 'Continue to payment' }).click();
-  await expect(page).toHaveURL(new RegExp(`^${FAKE_POLAR_URL}/checkout/`));
+  await page.getByRole('button', { name: 'Upgrade to Team' }).click();
   await page.getByRole('button', { name: 'Pay' }).click();
-
-  await expect(page.getByRole('heading', { name: 'Globex Corp is active' })).toBeVisible({ timeout: 15_000 });
-  await page.getByRole('link', { name: workspace }).click();
-  await expect(page.getByRole('heading', { name: 'Projects', exact: true })).toBeVisible();
-});
-
-test('free plan: you and one teammate; a third means upgrading to Team, with a trial', async ({ browser }) => {
-  const control = `http://cloud.localhost:${CLOUD_PORT}`;
-  const slug = `initech${Date.now().toString(36)}`;
-  const workspace = `http://${slug}.localhost:${CLOUD_PORT}`;
-  const context = await browser.newContext();
-  const page = await context.newPage();
-  await page.goto(control);
-  await page.getByRole('link', { name: 'Start for free' }).click();
-  await continueWithGithub(page, 'olivia-dev');
-  await page.getByLabel('Company or project name').fill('Initech');
-  await page.getByText('Change').click();
-  await page.getByLabel('Address').fill(slug);
-  await page.getByRole('button', { name: 'Create workspace' }).click();
-
-  // Free exists right away; we're its owner, and its first project is waiting.
-  await expect(page).toHaveURL(`${workspace}/admin`);
-  await expect(page.getByLabel('Name', { exact: true }).first()).toHaveValue('Initech');
-  // Free has room for one teammate; after that, the invite form gives way to the upgrade.
-  await page.getByRole('button', { name: 'Invite', exact: true }).click();
-  await expect(page.getByText('Invite link created.')).toBeVisible();
-  await expect(page.getByText('All 2 seats are in use, counting pending invites.')).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Invite', exact: true })).toHaveCount(0);
-  await page.getByRole('link', { name: 'Add more seats' }).click();
-  await expect(page.getByRole('heading', { name: 'Initech is on the free plan' })).toBeVisible();
-  await expect(page.getByText('free for 31 days, then $19/month')).toBeVisible();
-  await page.getByRole('button', { name: /^Email an upgrade link/ }).click();
-  await expect(page.getByRole('status')).toContainText('emailed a link');
-  await page.goto(/(http:\/\/cloud\.localhost\S+\/renew\?token=\S+)/.exec(cli('upgrade-link', slug))![1]!);
-  await expect(page.getByRole('heading', { name: 'Upgrade Initech' })).toBeVisible();
-  await page.getByRole('button', { name: 'Continue to payment' }).click();
-  await expect(page).toHaveURL(new RegExp(`^${FAKE_POLAR_URL}/checkout/`));
-  await page.getByRole('button', { name: 'Pay' }).click();
-  await expect(page.getByRole('heading', { name: 'Initech is active' })).toBeVisible({ timeout: 15_000 });
-
-  // On Team the same invite works.
-  await page.goto(`${workspace}/admin`);
-  await page.getByRole('button', { name: 'Invite', exact: true }).click();
-  await expect(page.getByText('Invite link created.')).toBeVisible();
-  await context.close();
+  await expect(page.getByRole('heading', { name: 'mia-dev is on Team' })).toBeVisible({ timeout: 15_000 });
 });

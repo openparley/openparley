@@ -43,8 +43,12 @@ for (let i = 0; i < active; i++) {
   const handoff = new URL(cloud.handoffUrl(cloud.control.find(slug)!, cloud.accounts.fromEmail('o@example.com')));
   await go(handoff.pathname + handoff.search);
   const project = /openparley\.js\?project=([\w-]+)/.exec(await go('/admin'))![1]!;
-  await go(`/admin/projects/${project}`, { name: 'Site', origins: SITE });
-  const token = /"token":"([^"]+)"/.exec(await go(`/connect?project=${project}&origin=${encodeURIComponent(SITE)}`))![1]!;
+  await go('/admin/sites', { project, origin: SITE });
+  const code = /openparley-code=([\w-]+)/.exec(await go(`/connect?${new URLSearchParams({ project, origin: SITE, return: `${SITE}/` })}`))![1]!;
+  const exchanged = await cloud.fetch(
+    new Request(`${origin}/api/auth/exchange`, { method: 'POST', headers: { origin: SITE, 'content-type': 'application/json' }, body: JSON.stringify({ code }) }),
+  );
+  const { token } = (await exchanged.json()) as { token: string };
   tokens.push({ slug, token, project });
   for (let t = 0; t < 10; t++) {
     await cloud.fetch(
@@ -63,7 +67,7 @@ const started = performance.now();
 for (let r = 0; r < requests; r++) {
   const { slug, token, project } = tokens[r % tokens.length]!;
   const res = await cloud.fetch(
-    new Request(`https://${slug}.${DOMAIN}/api/threads?project=${project}&page=/`, { headers: { authorization: `Bearer ${token}`, origin: SITE } }),
+    new Request(`https://${slug}.${DOMAIN}/api/threads?project=${project}&page=/&environment=production`, { headers: { authorization: `Bearer ${token}`, origin: SITE } }),
   );
   if (res.status !== 200) throw new Error(`Unexpected ${res.status}`);
   await res.arrayBuffer();

@@ -12,6 +12,7 @@ export interface FakeGithubUser {
 export const FAKE_GITHUB_USERS: FakeGithubUser[] = [
   { id: 1001, login: 'olivia-dev', name: 'Olivia', company: '@acme', emails: [{ email: 'olivia@acme.test', primary: true, verified: true }] },
   { id: 1002, login: 'mia-dev', name: 'Mia', company: null, emails: [{ email: 'mia@acme.test', primary: true, verified: true }] },
+  { id: 1004, login: 'new-dev', name: 'Noor', company: null, emails: [{ email: 'noor@new.test', primary: true, verified: true }] },
   { id: 1003, login: 'sam-unverified', name: null, emails: [{ email: 'sam@example.test', primary: true, verified: false }] },
 ];
 

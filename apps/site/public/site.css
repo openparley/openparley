@@ -60,7 +60,11 @@ h1 em, h2 em { font: italic 400 1.1em/1 'Instrument Serif', Georgia, serif; lett
 .hero h1 em { display: block; }
 .hero > p { font-size: 20px; color: var(--muted); max-width: 46ch; margin: 0 0 28px; }
 .hero > .small { font-size: 15px; margin: 16px 0 0; }
-.cta { display: flex; gap: 12px; flex-wrap: wrap; }
+.nav .nav-start { color: var(--accent-ink); font-weight: 700; }
+.hero > .kicker { font-size: 15px; font-weight: 600; color: var(--accent-ink); margin: 0 0 20px; }
+.hero > .connect { margin: 0 0 16px; padding-right: 92px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.cta { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }
+.cta .plain { padding: 12px 6px; }
 .button { display: inline-block; font-family: inherit; padding: 12px 22px; border-radius: 999px; background: var(--accent); color: #fff; text-decoration: none; font-weight: 700; border: 0; font-size: 16px; cursor: pointer; }
 .button:hover { background: var(--accent-ink); }
 .button.ghost { background: transparent; color: var(--ink); box-shadow: inset 0 0 0 1.5px var(--line-strong); }
@@ -215,9 +219,11 @@ kbd { font: 700 0.8em/1 'Plus Jakarta Sans', ui-sans-serif, system-ui, sans-seri
 .s-presence .s-av { margin-right: -4px; box-shadow: 0 0 0 2px #fff; }
 .s-presence .s-av:last-of-type { margin-right: 10px; }
 @media (min-width: 900px) {
-  .hero { display: grid; grid-template-columns: minmax(0, 1fr) 520px; grid-template-rows: auto auto auto auto 1fr; grid-template-areas: 'title art' 'text art' 'cta art' 'small art' '. art'; column-gap: 48px; padding-block: 72px 56px; }
-  .hero-title { grid-area: title; margin-top: 24px; }
-  .hero > p:not(.small) { grid-area: text; }
+  .hero { display: grid; grid-template-columns: minmax(0, 1fr) 520px; grid-template-rows: auto auto auto auto auto auto 1fr; grid-template-areas: 'kicker art' 'title art' 'text art' 'connect art' 'cta art' 'small art' '. art'; column-gap: 48px; padding-block: 72px 56px; }
+  .hero > p { grid-area: text; }
+  .hero > .kicker { grid-area: kicker; }
+  .hero-title { grid-area: title; }
+  .hero > .connect { grid-area: connect; }
   .hero > .cta { grid-area: cta; }
   .hero > .small { grid-area: small; }
   .hero-art { grid-area: art; height: 480px; }
