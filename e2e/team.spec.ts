@@ -84,30 +84,30 @@ test('teammates see and answer each other’s threads', async ({ browser }) => {
   await memberCard.getByRole('button', { name: 'Reply' }).click();
   await expect(memberCard.getByText('On it')).toBeVisible();
 
-  // @ suggests teammates with their mention names, Slack-style; the keyboard picks one, Esc closes the list but not the thread.
+  // @ suggests teammates; the keyboard picks one, Esc closes the list but not the thread.
   const reply = memberCard.getByRole('textbox', { name: 'Reply' });
   const suggestions = memberCard.getByRole('listbox', { name: 'Mention someone' });
   await reply.pressSequentially('@');
-  await expect(suggestions.getByRole('option')).toHaveText(['OOlivia@olivia', 'MMax@max']);
+  await expect(suggestions.getByRole('option')).toHaveText(['OOlivia', 'MMax']);
   await reply.press('Escape');
   await expect(suggestions).toHaveCount(0);
   await expect(memberCard).toBeVisible();
   await reply.fill('');
   await reply.pressSequentially('Done, @ol');
-  await expect(suggestions.getByRole('option', { selected: true })).toHaveText('OOlivia@olivia');
+  await expect(suggestions.getByRole('option', { selected: true })).toHaveText('OOlivia');
   await reply.press('Enter');
-  await expect(reply).toHaveValue('Done, @olivia ');
+  await expect(reply).toHaveValue('Done, @Olivia ');
   await reply.pressSequentially('can you check?');
   await memberCard.getByRole('button', { name: 'Reply' }).click();
   // Mentions of current members are highlighted.
-  await expect(memberCard.locator('.mention')).toHaveText('@olivia');
+  await expect(memberCard.locator('.mention')).toHaveText('@Olivia');
 
   // The @ button opens the same list without typing.
   await memberCard.getByRole('button', { name: 'Mention someone' }).click();
   await expect(reply).toHaveValue('@');
   await expect(reply).toBeFocused();
   await suggestions.getByRole('option', { name: /Max/ }).click();
-  await expect(reply).toHaveValue('@max ');
+  await expect(reply).toHaveValue('@Max ');
   await reply.fill('');
 
   // The owner's overlay refreshes when the tab regains focus.

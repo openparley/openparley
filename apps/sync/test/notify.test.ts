@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import type { Thread } from '@openparley/protocol';
 import type { Mail, Mailer } from '../src/mail';
 import { openDatabase } from '../src/db';
-import { mentionedIds } from '../src/mentions';
+import { findMentions } from '@openparley/protocol';
 import { Repo } from '../src/repo';
 import { PUBLIC_URL, SITE, anchor, harness } from './harness';
 
@@ -34,76 +34,58 @@ async function team(options: { mailer?: Mailer | null } = {}) {
 
 describe('mentions', () => {
   const members = [
-    { id: 'o', name: 'Olivia Owner', handle: 'olivia' },
-    { id: 's', name: 'Sam', handle: 'sam' },
-    { id: 'ss', name: 'Sam Smith', handle: 'sam.smith' },
-    { id: 'm', name: 'Mia', handle: 'mia' },
+    { id: 'o', name: 'Olivia Owner' },
+    { id: 's', name: 'Sam' },
+    { id: 'ss', name: 'Sam Smith' },
+    { id: 'm', name: 'Mia' },
+    { id: 'z', name: 'Zoë' },
   ];
+  const mentioned = (text: string) => findMentions(text, members).map(({ id }) => id);
 
-  test('handles, Slack-style, case-insensitive, ending before sentence punctuation', () => {
-    expect(mentionedIds('@olivia can you look?', members)).toEqual(new Set(['o']));
-    expect(mentionedIds('cc @Olivia.', members)).toEqual(new Set(['o']));
-    expect(mentionedIds('@sam.smith and @sam', members)).toEqual(new Set(['ss', 's']));
-    expect(mentionedIds('(@mia)', members)).toEqual(new Set(['m']));
+  test('@ and the name, in any case, up to punctuation', () => {
+    expect(mentioned('@Olivia Owner should this be green?')).toEqual(['o']);
+    expect(mentioned('cc @olivia owner.')).toEqual(['o']);
+    expect(mentioned('(@mia), @Zoë!')).toEqual(['m', 'z']);
+    const text = 'Hi @Mia, look';
+    expect(findMentions(text, members).map(({ start, end }) => text.slice(start, end))).toEqual(['@Mia']);
   });
 
-  test('full names still work, and the longest reading wins', () => {
-    expect(mentionedIds('@Olivia Owner should this be green?', members)).toEqual(new Set(['o']));
-    expect(mentionedIds('@Sam Smith, not @Sam.', members)).toEqual(new Set(['ss', 's']));
+  test('the longest name wins', () => {
+    expect(mentioned('@Sam Smith, not @Sam.')).toEqual(['ss', 's']);
   });
 
-  test('not inside words or email addresses, and only whole handles', () => {
-    expect(mentionedIds('mail mia@example.com', members)).toEqual(new Set());
-    expect(mentionedIds('@miami trip', members)).toEqual(new Set());
-    expect(mentionedIds('@olivia2', members)).toEqual(new Set());
-    expect(mentionedIds('no mentions here', members)).toEqual(new Set());
+  test('not inside words or email addresses, and only whole names', () => {
+    for (const text of ['mail mia@mia.example', '@miami trip', '@mia2', '@Olivia alone', '@', 'no mentions here']) expect(mentioned(text)).toEqual([]);
   });
 });
 
-describe('mention names', () => {
-  test('generated from the name: first name, else full name, else numbered; never reused', async () => {
+describe('names', () => {
+  test('a namesake gets a number, also after someone left', async () => {
     const { repo } = harness();
-    const make = (name: string) => repo.createUser({ name, email: `${Math.random()}@example.com`, passwordHash: 'x', role: 'member' }).handle;
-    expect(make('Mia Designer')).toBe('mia');
-    expect(make('Mia Developer')).toBe('mia.developer');
-    expect(make('Mia Developer')).toBe('mia2');
-    expect(make('Zoë Ångström-Berg')).toBe('zoe');
-    expect(make('李')).toBe('member');
-    const leaving = repo.createUser({ name: 'Quinn', email: 'q@example.com', passwordHash: 'x', role: 'member' });
-    repo.removeUser(leaving.id);
-    expect(make('Quinn QA')).toBe('quinn.qa');
+    const make = (name: string) => repo.createUser({ name, email: `${Math.random()}@example.com`, passwordHash: 'x', role: 'member' });
+    expect(make('Mia').name).toBe('Mia');
+    expect(make(' mia ').name).toBe('mia 2');
+    expect(make('Mia').name).toBe('Mia 3');
+    repo.removeUser(make('Quinn').id);
+    expect(make('Quinn').name).toBe('Quinn 2');
   });
 
-  test('everyone sets their own display name; the mention name stays', async () => {
-    const { repo, mia } = await team();
-    const id = repo.findActiveUserByEmail('mia@example.com')!.id;
-    expect((await mia.b.post('/admin/name', { name: '  Mia <b>de Vries</b> ' })).headers.get('location')).toBe('/admin/settings?saved=name#account');
-    expect(repo.findActiveUser(id)).toMatchObject({ name: 'Mia <b>de Vries</b>', handle: 'mia' });
-    const page = await (await mia.b.request('/admin/settings?saved=name')).text();
-    expect(page).toContain('Name saved.');
-    expect(page).not.toContain('<b>de Vries');
-    for (const bad of ['   ', 'x'.repeat(500)]) expect((await mia.b.post('/admin/name', { name: bad })).status).toBe(400);
-    expect(repo.findActiveUser(id)!.name).toBe('Mia <b>de Vries</b>');
-  });
-
-  test('everyone changes their own on the admin page; taken and malformed names are refused', async () => {
+  test('everyone sets their own; a taken one is refused', async () => {
     const { repo, olivia, mia } = await team();
     const id = repo.findActiveUserByEmail('mia@example.com')!.id;
-    expect(await (await mia.b.request('/admin/settings')).text()).toContain('value="mia"');
-
-    const saved = await mia.b.post('/admin/handle', { handle: '@Mia.Designer' });
-    expect(saved.headers.get('location')).toBe('/admin/settings?saved=handle#notifications');
-    expect(repo.findActiveUser(id)!.handle).toBe('mia.designer');
-    expect(await (await mia.b.request('/admin/settings?saved=handle')).text()).toContain('Teammates mention you as @mia.designer.');
-
-    expect(await (await mia.b.post('/admin/handle', { handle: 'olivia' })).text()).toContain('@olivia is taken.');
-    for (const bad of ['mia designer', 'mia.', '', 'x'.repeat(31)]) expect((await mia.b.post('/admin/handle', { handle: bad })).status).toBe(400);
-    expect(repo.findActiveUser(id)!.handle).toBe('mia.designer');
-
-    // Admins see everyone's mention name next to their name.
-    expect(await (await olivia.b.request('/admin?show=all')).text()).toContain('<span class="muted">@mia.designer</span>');
+    expect((await mia.b.post('/admin/name', { name: ' @Mia   <b>de Vries</b> ' })).headers.get('location')).toBe('/admin/settings?saved=name#account');
+    expect(repo.findActiveUser(id)!.name).toBe('Mia <b>de Vries</b>');
+    const page = await (await mia.b.request('/admin/settings?saved=name')).text();
+    expect(page).toContain('Name saved.');
+    expect(page).toContain('mention you as @Mia &lt;b&gt;');
+    expect(page).not.toContain('<b>de Vries');
+    for (const bad of ['   ', '@', 'x'.repeat(500)]) expect((await mia.b.post('/admin/name', { name: bad })).status).toBe(400);
+    expect(await (await mia.b.post('/admin/name', { name: 'olivia owner' })).text()).toContain('olivia owner is taken here.');
+    // Your own name in another case isn't taken.
+    expect((await mia.b.post('/admin/name', { name: 'MIA' })).status).toBe(303);
+    expect((await mia.b.post('/admin/name', { name: 'mia' })).status).toBe(303);
+    expect(await (await olivia.b.request('/admin?show=all')).text()).toContain('mia');
   });
-
 });
 
 describe('notifications', () => {
@@ -327,14 +309,14 @@ describe('notifications', () => {
     }
   });
 
-  test('members are listed with their mention names, and nothing else about them', async () => {
+  test('members are listed with their names, and nothing else about them', async () => {
     const { mia } = await team();
     const res = await mia.call('GET', '/members');
     expect(await res.json()).toEqual({
       members: [
-        { id: expect.any(String), name: 'Olivia Owner', handle: 'olivia' },
-        { id: expect.any(String), name: 'mia', handle: 'mia' },
-        { id: expect.any(String), name: 'dev', handle: 'dev' },
+        { id: expect.any(String), name: 'Olivia Owner' },
+        { id: expect.any(String), name: 'mia' },
+        { id: expect.any(String), name: 'dev' },
       ],
     });
   });

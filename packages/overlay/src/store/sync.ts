@@ -1,7 +1,7 @@
 import type {
   Anchor,
   ExchangeResponse,
-  Member,
+  Author,
   MembersResponse,
   MeResponse,
   Thread,
@@ -51,7 +51,7 @@ export class SyncStore extends BaseStore {
   private pollTimer: ReturnType<typeof setInterval> | undefined;
   private memoryToken: string | null = null;
   private signInCode: string | undefined;
-  private people: Promise<Member[]> | undefined;
+  private people: Promise<Author[]> | undefined;
 
   constructor(options: SyncOptions) {
     super();
@@ -101,7 +101,7 @@ export class SyncStore extends BaseStore {
   }
 
   /** Everyone you can @mention (yourself too, as in Slack); fetched once. */
-  members = (): Promise<Member[]> =>
+  members = (): Promise<Author[]> =>
     (this.people ??= this.request<MembersResponse>('GET', '/api/members').then(
       ({ members }) => members,
       (error) => {

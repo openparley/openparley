@@ -1,5 +1,4 @@
-import type { Thread, ThreadStatus } from '@openparley/protocol';
-import { mentionedIds } from './mentions';
+import { findMentions, type Thread, type ThreadStatus } from '@openparley/protocol';
 import { threadPath, threadUrls } from './origins';
 import type { NotifyLevel, PendingNotification, Repo, User } from './repo';
 
@@ -120,12 +119,13 @@ export class Notifier {
     if (this.channels.length === 0) return;
     const audience = this.repo.audience(thread.projectId);
     const members = audience.map(({ user }) => user);
-    const mentioned = body ? mentionedIds(body, members) : new Set<string>();
+    const mentionedIds = (text: string) => new Set(findMentions(text, members).map(({ id }) => id));
+    const mentioned = body ? mentionedIds(body) : new Set<string>();
     // In the thread: whoever started it, wrote in it, or was mentioned in it earlier.
     const involved = new Set([thread.author.id]);
     for (const comment of thread.comments) {
       involved.add(comment.author.id);
-      if (comment.id !== commentId) for (const id of mentionedIds(comment.body, members)) involved.add(id);
+      if (comment.id !== commentId) for (const id of mentionedIds(comment.body)) involved.add(id);
     }
     const createdAt = this.now();
     this.repo.queueNotifications(

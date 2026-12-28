@@ -9,7 +9,7 @@ import { allows, connectUrl, isLoopback, isOrigin, isWildcard, parseOriginEntry 
 import { RateLimiter } from './rate-limit';
 import { NOTIFY_LEVELS, type AgentToken, type Invite, type NotificationSettings, type NotifyLevel, type Project, type Repo, type SiteRequest, type User } from './repo';
 import { AGENTS, connectCommand, SETUP_REQUEST, scriptTag } from './setup-prompt';
-import { agentNameSchema, emailSchema, handleSchema, nameSchema } from './validation';
+import { agentNameSchema, emailSchema, nameSchema } from './validation';
 import { COPY_SCRIPT, ErrorBox, Message, Page } from './views';
 import type { External, WebEnv as Env } from './web';
 
@@ -107,7 +107,7 @@ export function adminRoutes({ repo, config, mailer, notifier, external, canSignI
 
   routes.get('/settings', (c) => {
     const saved = c.req.query('saved');
-    return requireUser(c) ?? renderSettings(c, saved === 'notifications' || saved === 'handle' || saved === 'name' ? { saved } : undefined);
+    return requireUser(c) ?? renderSettings(c, saved === 'notifications' || saved === 'name' ? { saved } : undefined);
   });
 
   // --- sites -----------------------------------------------------------------
@@ -281,18 +281,8 @@ export function adminRoutes({ repo, config, mailer, notifier, external, canSignI
     if (denied) return denied;
     const name = nameSchema.safeParse((await c.req.parseBody()).name);
     if (!name.success) return renderSettings(c, { error: name.error.issues[0]!.message }, 400);
-    repo.setName(c.get('user')!.id, name.data);
+    if (!repo.setName(c.get('user')!.id, name.data)) return renderSettings(c, { error: `${name.data} is taken here. Add your last name, for example.` }, 400);
     return c.redirect('/admin/settings?saved=name#account', 303);
-  });
-
-  routes.post('/handle', async (c) => {
-    const denied = requireUser(c);
-    if (denied) return denied;
-    const form = await c.req.parseBody();
-    const handle = handleSchema.safeParse(form.handle);
-    if (!handle.success) return renderSettings(c, { error: handle.error.issues[0]!.message }, 400);
-    if (!repo.setHandle(c.get('user')!.id, handle.data)) return renderSettings(c, { error: `@${handle.data} is taken. Try another one.` }, 400);
-    return c.redirect('/admin/settings?saved=handle#notifications', 303);
   });
 
   routes.post('/notifications', async (c) => {
@@ -378,7 +368,7 @@ type Flash =
   | { invite: string; to?: string; mail?: 'sent' | 'off' | 'failed' }
   | { agent: { name: string; token: string } }
   | { welcome: true }
-  | { saved: 'notifications' | 'handle' | 'name' }
+  | { saved: 'notifications' | 'name' }
   | { confirmation: string };
 
 // --- views -----------------------------------------------------------------
@@ -647,7 +637,7 @@ function Team({ user, members, invites, config }: { user: User; members: User[];
           {members.map((member) => (
             <tr>
               <td>
-                {member.name} <span class="muted">@{member.handle}</span>
+                {member.name}
                 <br />
                 <span class="muted">
                   {titleCase(member.role)} · {member.email}
@@ -860,7 +850,7 @@ function SettingsPage(props: {
   const accountDetail = [
     ...(external || user.githubId ? [user.githubId ? 'GitHub connected' : 'GitHub not connected'] : []),
     ...(channels.length > 0 ? [`notifications ${emailOn ? 'on' : 'off'}`] : []),
-    `@${user.handle}`,
+    user.name,
   ].join(' · ');
   return (
     <Page title="Settings" aside={<SignedIn user={user} />}>
@@ -960,7 +950,7 @@ function DisplayName({ user, saved }: { user: User; saved: boolean }) {
           Save
         </button>
       </div>
-      <span class="muted">Shown on everything you write, including your earlier comments.</span>
+      <span class="muted">Shown on everything you write, including your earlier comments. Teammates and agents mention you as @{user.name}.</span>
     </form>
   );
 }
@@ -1006,23 +996,11 @@ function Notifications({
   channels,
   quietSeconds,
   saved,
-}: NotificationProps & { user: User; projects: Project[]; saved: 'notifications' | 'handle' | 'name' | null }) {
+}: NotificationProps & { user: User; projects: Project[]; saved: 'notifications' | 'name' | null }) {
   const admin = user.role !== 'member';
   return (
     <>
-      <h2 id="notifications">Mentions and notifications</h2>
-      {saved === 'handle' && <p class="ok">Mention name saved. Teammates mention you as @{user.handle}.</p>}
-      <form method="post" action="/admin/handle">
-        <label for="handle" style="margin-top:0">Your mention name</label>
-        <div class="row">
-          <span>@</span>
-          <input id="handle" name="handle" value={user.handle} required maxlength={30} autocomplete="nickname" spellcheck={false} style="flex:1;width:auto" />
-          <button type="submit" class="secondary">
-            Save
-          </button>
-        </div>
-        <span class="muted">Teammates and agents type @{user.handle} to mention you. Lowercase, no spaces; dots, dashes and underscores are fine.</span>
-      </form>
+      <h2 id="notifications">Notifications</h2>
       {channels.length === 0 ? (
         <p class="muted">
           This server doesn't send notifications yet.{' '}

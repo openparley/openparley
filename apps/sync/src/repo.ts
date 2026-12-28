@@ -6,9 +6,8 @@ import { allows, isLoopback, isOrigin } from './origins';
 export interface User {
   id: string;
   email: string;
+  /** Also how people are mentioned (`@Name`). Unique among everyone who ever had an account, so an old mention never points at someone new. */
   name: string;
-  /** Mention name, `@handle` in comments. Unique among everyone who ever had an account, so an old mention never points at someone new. */
-  handle: string;
   role: Role;
   /** Empty for accounts that only sign in through GitHub or a trusted front door. */
   passwordHash: string;
@@ -162,7 +161,6 @@ interface UserRow {
   id: string;
   email: string;
   name: string;
-  handle: string | null;
   role: Role;
   password_hash: string;
   created_at: number;
@@ -175,7 +173,6 @@ const toUser = (row: UserRow): User => ({
   id: row.id,
   email: row.email,
   name: row.name,
-  handle: row.handle ?? '',
   role: row.role,
   passwordHash: row.password_hash,
   createdAt: row.created_at,
@@ -214,8 +211,7 @@ export class Repo {
     const user: UserRow = {
       id: randomId(),
       email: input.email,
-      name: input.name,
-      handle: this.freeHandle(input.name),
+      name: this.freeName(input.name),
       role: input.role,
       password_hash: input.passwordHash,
       created_at: now,
@@ -225,8 +221,8 @@ export class Repo {
     };
     this.db
       .query(
-        `INSERT INTO users (id, email, name, handle, password_hash, role, created_at, email_verified_at, github_id, github_login)
-         VALUES ($id, $email, $name, $handle, $password_hash, $role, $created_at, $email_verified_at, $github_id, $github_login)`,
+        `INSERT INTO users (id, email, name, password_hash, role, created_at, email_verified_at, github_id, github_login)
+         VALUES ($id, $email, $name, $password_hash, $role, $created_at, $email_verified_at, $github_id, $github_login)`,
       )
       .run({ ...user });
     this.membersChanged();
@@ -317,31 +313,23 @@ export class Repo {
     return row ? toUser(row) : null;
   }
 
-  setName(userId: string, name: string): void {
+  /** False when someone else has (or had) it. */
+  setName(userId: string, name: string): boolean {
+    if (this.nameTaken(name, userId)) return false;
     this.db.query('UPDATE users SET name = $name WHERE id = $userId').run({ name, userId });
     this.membersChanged();
-  }
-
-  /** False when someone else has (or had) it. */
-  setHandle(userId: string, handle: string): boolean {
-    const taken = this.db.query('SELECT 1 FROM users WHERE handle = $handle AND id != $userId').get({ handle, userId });
-    if (taken) return false;
-    this.db.query('UPDATE users SET handle = $handle WHERE id = $userId').run({ handle, userId });
     return true;
   }
 
-  /** `mia`, else `mia.designer`, else `mia2`, `mia3`… */
-  private freeHandle(name: string): string {
-    const words = name
-      .normalize('NFKD')
-      .replace(/[\u0300-\u036f]/g, '')
-      .toLowerCase()
-      .split(/[^a-z0-9]+/)
-      .filter(Boolean);
-    const first = (words[0] ?? 'member').slice(0, 24);
-    const taken = (handle: string) => this.db.query('SELECT 1 FROM users WHERE handle = $handle').get({ handle }) !== null;
-    for (const candidate of [first, words.join('.').slice(0, 30)]) if (!taken(candidate)) return candidate;
-    for (let n = 2; ; n++) if (!taken(`${first}${n}`)) return `${first}${n}`;
+  private nameTaken(name: string, exceptUserId = ''): boolean {
+    return this.db.query('SELECT 1 FROM users WHERE name = $name COLLATE NOCASE AND id != $exceptUserId').get({ name, exceptUserId }) !== null;
+  }
+
+  /** The name, else `Mia 2`, `Mia 3`…, so joining never fails on a namesake. */
+  private freeName(input: string): string {
+    const name = input.replace(/\s+/g, ' ').trim();
+    if (!this.nameTaken(name)) return name;
+    for (let n = 2; ; n++) if (!this.nameTaken(`${name} ${n}`)) return `${name} ${n}`;
   }
 
   /** Also for removed users, whose name stays on what they wrote. */

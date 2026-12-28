@@ -243,7 +243,6 @@ textarea.field { resize: none; min-height: 64px; max-height: 200px; }
 .mentions { margin: 0; padding: 4px; list-style: none; border: 1px solid var(--op-line); border-radius: 12px; }
 .mentions li { display: flex; align-items: center; gap: 8px; padding: 4px 6px; border-radius: 8px; cursor: pointer; }
 .mentions [aria-selected='true'] { background: var(--op-sunken); }
-.mention-handle { color: var(--op-muted); font-size: 12px; }
 .mention { padding: 0 2px; border-radius: 3px; background: var(--op-accent-soft); color: var(--op-accent-strong); font-weight: 600; }
 .mention[data-me] { background: var(--op-highlight-soft); color: var(--op-text-highlight); }
 

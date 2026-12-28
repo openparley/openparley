@@ -162,13 +162,34 @@ const MIGRATIONS = [
   );
   INSERT INTO counters (name, value) VALUES ('threads_created', 0);
   `,
+  // One name per person: mention names are gone. SQLite can't drop a UNIQUE column, so the table is rebuilt.
+  `
+  CREATE TABLE users_new (
+    id TEXT PRIMARY KEY,
+    email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    password_hash TEXT NOT NULL,
+    role TEXT NOT NULL CHECK (role IN ('owner', 'admin', 'member')),
+    created_at INTEGER NOT NULL,
+    removed_at INTEGER,
+    email_verified_at INTEGER,
+    github_id TEXT,
+    github_login TEXT
+  );
+  INSERT INTO users_new SELECT id, email, name, password_hash, role, created_at, removed_at, email_verified_at, github_id, github_login FROM users;
+  DROP TABLE users;
+  ALTER TABLE users_new RENAME TO users;
+  CREATE UNIQUE INDEX users_github ON users(github_id);
+  `,
 ];
 
 export function openDatabase(path: string): Database {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
   const db = new Database(path, { strict: true, create: true });
-  db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
+  // Off while migrating: rebuilding a table drops the old one, which would cascade to everything that refers to it.
+  db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = OFF; PRAGMA busy_timeout = 5000;');
   migrate(db);
+  db.exec('PRAGMA foreign_keys = ON;');
   return db;
 }
 

@@ -1,4 +1,4 @@
-import { LIMITS, type Member } from '@openparley/protocol';
+import { LIMITS, type Author } from '@openparley/protocol';
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { avatarStyle, initial } from './format';
 import { Icon } from './icons';
@@ -15,8 +15,8 @@ export interface ComposerProps {
   onCancel?: () => void;
   /** What Esc does when there is no Cancel button (e.g. close the thread). */
   onEscape?: () => void;
-  /** Team mode: people to suggest after `@`. A mention is plain `@handle` text; the server resolves it. */
-  members?: () => Promise<Member[]>;
+  /** Team mode: people to suggest after `@`. A mention is plain `@Name` text; the server resolves it. */
+  members?: () => Promise<Author[]>;
 }
 
 export function Composer(props: ComposerProps) {
@@ -24,7 +24,7 @@ export function Composer(props: ComposerProps) {
   const [name, setName] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [people, setPeople] = useState<Member[]>([]);
+  const [people, setPeople] = useState<Author[]>([]);
   /** What's typed after `@` up to the caret, while suggesting. */
   const [query, setQuery] = useState<string | null>(null);
   const [pick, setPick] = useState(0);
@@ -56,9 +56,9 @@ export function Composer(props: ComposerProps) {
   };
 
   const escape = props.onCancel ?? props.onEscape;
-  // Like Slack: the start of the mention name or of any word of the name.
+  // The start of any word of the name.
   const q = query?.toLowerCase() ?? '';
-  const matches = query === null ? [] : people.filter((p) => p.handle.startsWith(q) || ` ${p.name.toLowerCase()}`.includes(` ${q}`)).slice(0, 6);
+  const matches = query === null ? [] : people.filter((p) => ` ${p.name.toLowerCase()}`.includes(` ${q}`)).slice(0, 6);
 
   const suggest = (typed: string | null) => {
     setQuery(typed);
@@ -76,8 +76,8 @@ export function Composer(props: ComposerProps) {
     setBody(el.value);
   };
 
-  const mention = (person: Member) => {
-    insert(`@${person.handle} `, textRef.current!.value.lastIndexOf('@', textRef.current!.selectionStart - 1));
+  const mention = (person: Author) => {
+    insert(`@${person.name} `, textRef.current!.value.lastIndexOf('@', textRef.current!.selectionStart - 1));
     setQuery(null);
   };
 
@@ -135,7 +135,7 @@ export function Composer(props: ComposerProps) {
         onInput={(e) => {
           const el = e.currentTarget;
           setBody(el.value);
-          const typed = props.members && /(?:^|[\s(])@([\w.-]{0,30})$/.exec(el.value.slice(0, el.selectionStart));
+          const typed = props.members && /(?:^|[\s(])@([^\s@]{0,30})$/.exec(el.value.slice(0, el.selectionStart));
           suggest(typed ? typed[1]! : null);
         }}
         onKeyDown={onKeyDown}
@@ -156,7 +156,6 @@ export function Composer(props: ComposerProps) {
                 {initial(person.name)}
               </span>
               {person.name}
-              <span class="mention-handle">@{person.handle}</span>
             </li>
           ))}
         </ul>

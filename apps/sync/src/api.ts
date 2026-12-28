@@ -40,7 +40,7 @@ export function apiRoutes(repo: Repo, limits: Limits, notifier: Notifier): Hono<
   });
 
   // For @mention suggestions in the composer and highlighting mentions in comments.
-  api.get('/members', (c) => c.json<MembersResponse>({ members: repo.listActiveUsers().map(({ id, name, handle }) => ({ id, name, handle })) }));
+  api.get('/members', (c) => c.json<MembersResponse>({ members: repo.listActiveUsers().map(({ id, name }) => ({ id, name })) }));
 
   api.post('/auth/logout', (c) => {
     repo.deleteSession(c.get('token'));

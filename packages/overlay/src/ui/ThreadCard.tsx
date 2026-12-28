@@ -1,4 +1,4 @@
-import type { Comment, Member, Thread } from '@openparley/protocol';
+import { findMentions, type Author, type Comment, type Thread } from '@openparley/protocol';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { OverlayStore } from '../store';
 import { Composer } from './Composer';
@@ -26,12 +26,10 @@ export function ThreadCard({ thread, store, detached, madeIn, madeOn, onClose, o
   const listRef = useRef<HTMLDivElement>(null);
   const resolved = thread.status === 'resolved';
   const user = store.getState().user;
-  const [members, setMembers] = useState<Member[]>([]);
+  const [members, setMembers] = useState<Author[]>([]);
   useEffect(() => {
     if (store.kind === 'sync') store.members().then(setMembers, () => {});
   }, [store]);
-  const handles = new Set(members.map((m) => m.handle));
-  const me = members.find((m) => m.id === user?.id)?.handle;
 
   useEffect(() => {
     const list = listRef.current;
@@ -116,8 +114,8 @@ export function ThreadCard({ thread, store, detached, madeIn, madeOn, onClose, o
           <CommentRow
             key={comment.id}
             comment={comment}
-            handles={handles}
-            me={me}
+            members={members}
+            me={user?.id}
             canDelete={thread.comments.length > 1 && store.canDelete(comment.author)}
             onDelete={run(() => store.deleteComment(thread.id, comment.id))}
           />
@@ -140,13 +138,13 @@ export function ThreadCard({ thread, store, detached, madeIn, madeOn, onClose, o
 
 function CommentRow({
   comment,
-  handles,
+  members,
   me,
   canDelete,
   onDelete,
 }: {
   comment: Comment;
-  handles: Set<string>;
+  members: Author[];
   me: string | undefined;
   canDelete: boolean;
   onDelete: () => void;
@@ -175,30 +173,32 @@ function CommentRow({
           )}
         </div>
         <p class="comment-body">
-          <Mentions text={comment.body} handles={handles} me={me} />
+          <Mentions text={comment.body} members={members} me={me} />
         </p>
       </div>
     </div>
   );
 }
 
-/** Highlights `@handle` of current members, Slack-style; yours stands out. Still plain text nodes, never HTML. */
-function Mentions({ text, handles, me }: { text: string; handles: Set<string>; me: string | undefined }) {
-  const parts = text.split(/(@[\w.-]+)/);
+/** Highlights mentions of current members; yours stands out. Still plain text nodes, never HTML. */
+function Mentions({ text, members, me }: { text: string; members: Author[]; me: string | undefined }) {
+  let from = 0;
+  const parts = findMentions(text, members).map(({ id, start, end }) => {
+    const before = text.slice(from, start);
+    from = end;
+    return (
+      <>
+        {before}
+        <span class="mention" data-me={id === me ? '' : undefined}>
+          {text.slice(start, end)}
+        </span>
+      </>
+    );
+  });
   return (
     <>
-      {parts.map((part, i) => {
-        const handle = part.slice(1).replace(/[.-]+$/, '');
-        if (i % 2 === 0 || /\w$/.test(parts[i - 1]!) || !handles.has(handle.toLowerCase())) return part;
-        return (
-          <>
-            <span class="mention" data-me={handle.toLowerCase() === me ? '' : undefined}>
-              @{handle}
-            </span>
-            {part.slice(handle.length + 1)}
-          </>
-        );
-      })}
+      {parts}
+      {text.slice(from)}
     </>
   );
 }

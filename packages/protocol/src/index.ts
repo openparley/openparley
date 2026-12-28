@@ -1,6 +1,8 @@
 // Wire format shared by the overlay, share links and the sync server.
 // Changing a shape here is a breaking change for stored data and links: bump the version.
 
+export { findMentions } from './mentions';
+
 export const ANCHOR_VERSION = 1;
 
 /** Everything needed to find an element again on a later visit. */
@@ -87,14 +89,9 @@ export interface MeResponse {
 
 export type Role = 'owner' | 'admin' | 'member';
 
-/** A teammate you can mention: `@handle` in comment text (Slack-style: lowercase, no spaces, unique). */
-export interface Member extends Author {
-  handle: string;
-}
-
-/** Active members of the workspace, for @mention suggestions and highlighting. */
+/** Active members of the workspace, for @mention suggestions and highlighting. Names are unique among them. */
 export interface MembersResponse {
-  members: Member[];
+  members: Author[];
 }
 
 export interface ThreadsResponse {

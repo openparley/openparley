@@ -76,7 +76,7 @@ const TOOLS = {
   reply_to_thread: {
     title: 'Reply to thread',
     description:
-      'Post a reply in a thread, shown as written by this agent on behalf of its user. Plain text, no HTML or Markdown rendering. Write @ and a teammate\'s full name (as shown on their comments) or mention name (as in @mia) to notify them.',
+      'Post a reply in a thread, shown as written by this agent on behalf of its user. Plain text, no HTML or Markdown rendering. Write @ and a teammate\'s name, exactly as shown on their comments, to notify them.',
     input: z.object({ id, body }),
     schema: {
       type: 'object',
