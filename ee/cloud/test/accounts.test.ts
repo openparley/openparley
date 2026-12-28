@@ -154,6 +154,7 @@ describe('Cloud accounts', () => {
     const stranger = browser(cloud);
     const login = await stranger.go(`${url}/login`);
     expect(login.url).toStartWith(`${CONTROL}/login?workspace=`);
+    expect(login.html).toContain('<meta name="robots" content="noindex"');
     const start = /href="([^"]*\/auth\/github\?[^"]+)"/.exec(login.html)![1]!.replaceAll('&amp;', '&');
     const res = await stranger.go(new URL(start, CONTROL).href);
     expect(res.res.status).toBe(403);

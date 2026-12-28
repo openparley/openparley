@@ -89,6 +89,7 @@ describe('signing in on a site', () => {
     expect(res.headers.get('x-frame-options')).toBe('DENY');
     expect(res.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
     const html = await res.text();
+    expect(html).toContain('<meta name="robots" content="noindex"');
     expect(html).toContain(`content="0;url=${SITE}/pricing?tab=2#parley=t.abc&amp;openparley-code=`);
     const code = codeIn(html)!;
 

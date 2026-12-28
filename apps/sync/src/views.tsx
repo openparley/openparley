@@ -43,6 +43,7 @@ export function Page({ title, aside, head, children }: { title: string; aside?: 
         <meta charset="utf-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1" />
         <meta name="referrer" content="same-origin" />
+        <meta name="robots" content="noindex" />
         <title>{title} · OpenParley</title>
         <link rel="icon" href="/brand/favicon.svg" type="image/svg+xml" />
         <link rel="apple-touch-icon" href="/brand/apple-touch-icon.png" />
