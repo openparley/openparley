@@ -8,7 +8,7 @@ import type { Notifier } from './notify';
 import { allows, connectUrl, isLoopback, isOrigin, isWildcard, parseOriginEntry } from './origins';
 import { RateLimiter } from './rate-limit';
 import { NOTIFY_LEVELS, type AgentToken, type Invite, type NotificationSettings, type NotifyLevel, type Project, type Repo, type SiteRequest, type User } from './repo';
-import { SETUP_REQUEST, scriptTag } from './setup-prompt';
+import { AGENTS, SETUP_REQUEST, scriptTag } from './setup-prompt';
 import { agentNameSchema, emailSchema, handleSchema, nameSchema } from './validation';
 import { COPY_SCRIPT, ErrorBox, Message, Page } from './views';
 import type { External, WebEnv as Env } from './web';
@@ -416,8 +416,17 @@ function ConnectAgent({ mcpUrl }: { mcpUrl: string }) {
         <a href={vscodeInstall(mcpUrl)}>VS Code</a>
       </p>
       <details>
-        <summary>Another agent</summary>
+        <summary>Pi, Codex or another agent</summary>
+        {AGENTS.filter((agent) => agent.name !== 'Claude Code').map(({ name, add, signIn }) => (
+          <p>
+            <strong>{name}</strong>
+            <br />
+            <code>{add(mcpUrl)}</code>, then <code>{signIn}</code>
+          </p>
+        ))}
         <p>
+          <strong>Others</strong>
+          <br />
           Add <code>{mcpUrl}</code> as a remote (HTTP) MCP server. It opens a browser to sign in. If it can't do that, create a token under{' '}
           <a href="/admin/settings#tokens">Settings</a>.
         </p>

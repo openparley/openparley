@@ -18,7 +18,7 @@ async function expectEndStates(page: Page) {
     '.hero-title .s-pin',
     '.s-outline',
     '.s-hero-reply',
-    '.s-presence',
+    '.s-toolbar',
     '.s-cart-pin',
     '.s-resolved',
     '.s-shop .s-pin',
@@ -40,7 +40,6 @@ async function expectEndStates(page: Page) {
   for (const face of await page.locator('.s-cart-pin .s-face').all()) expect(await opacity(face)).toBe('0');
   await expect(page.locator('.s-composer')).toBeHidden();
   await expect(page.locator('.s-agent')).toBeHidden();
-  expect(await opacity(page.locator('.s-typing'))).toBe('0');
 }
 
 test.describe('end states without motion', () => {
@@ -76,7 +75,7 @@ test.describe('with motion', () => {
     // The full text is in the DOM from the start, one span per character.
     await expect(page.locator('.s-hero-thread .s-type')).toHaveText('Love it. Could the hero show it working, instead of telling?');
     await expect(page.locator('.s-hero-reply')).toHaveCSS('opacity', '1', { timeout: 10_000 });
-    await expect(page.locator('.s-presence')).toHaveCSS('opacity', '1', { timeout: 10_000 });
+    await expect(page.locator('.s-toolbar')).toHaveCSS('opacity', '1', { timeout: 10_000 });
   });
 
   test('a beat scrolled away mid-way is finished at once', async ({ page }) => {
@@ -86,7 +85,7 @@ test.describe('with motion', () => {
     await expect(page.locator('.hero')).toHaveClass(/s-now/);
     await page.evaluate(() => window.scrollTo(0, 0));
     expect(await opacity(page.locator('.s-hero-reply'))).toBe('1');
-    expect(await opacity(page.locator('.s-presence'))).toBe('1');
+    expect(await opacity(page.locator('.s-toolbar'))).toBe('1');
   });
 
   test('How it works rotates its steps in view, pauses on hover, and stops on the one you pick', async ({ page }) => {

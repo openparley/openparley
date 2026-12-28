@@ -10,6 +10,7 @@ describe('docs for coding agents', () => {
     const md = generatedFiles(docsHtml)['docs.md']!;
     for (const [, heading] of docsHtml.matchAll(/<h2 id="[^"]+">([^<]+)<\/h2>/g)) expect(md).toContain(`## ${heading!.replace(/&amp;/g, '&')}`);
     expect(md).toStartWith('# OpenParley docs\n');
+    expect(md).toContain('### Codex\n\n```\ncodex mcp add openparley --url https://mcp.openparley.dev/mcp\ncodex mcp login openparley\n```');
     expect(md).toContain('[On production](https://openparley.dev/docs#production)');
     expect(md).not.toMatch(/<\/?(p|a|code|strong|td|li)\b/);
   });
@@ -23,6 +24,7 @@ describe('docs for coding agents', () => {
   test('setup.md gets an agent connected and on to get_setup, without placeholders', () => {
     const setup = generatedFiles(docsHtml)['setup.md']!;
     expect(setup).toContain('claude mcp add --transport http openparley https://mcp.openparley.dev/mcp');
+    expect(setup).toContain('- Pi: run `pi mcp add openparley --url https://mcp.openparley.dev/mcp`. To sign in: `pi mcp login openparley`.');
     expect(setup).toContain('Call the `get_setup` tool');
     expect(setup).not.toContain('YOUR');
   });

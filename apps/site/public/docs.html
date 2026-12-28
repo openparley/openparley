@@ -61,7 +61,7 @@
         <p>Connect your coding agent, in your app's repository:</p>
         <pre><code>claude mcp add --transport http openparley https://mcp.openparley.dev/mcp</code></pre>
         <ol>
-          <li>In Claude Code, run <code>/mcp</code>, pick openparley and choose Authenticate. Your browser opens: sign in and approve. If you're new, that also makes your free workspace. Other agents: <a href="#agents">see below</a>.</li>
+          <li>In Claude Code, run <code>/mcp</code>, pick openparley and choose Authenticate. Your browser opens: sign in and approve. If you're new, that also makes your free workspace. Pi, Codex, Cursor or another agent? <a href="#agents">Their commands</a>.</li>
           <li>Tell your agent: "Set up OpenParley here". It shows you where the script tag goes, adds it when you say yes, and adds a short section to your <code>AGENTS.md</code> so later sessions know how to work through threads.</li>
           <li>Open your app, click <strong>Sign in</strong> in the corner, press <kbd>C</kbd>, click an element and write. That's a thread.</li>
           <li>Tell your agent: "work through the open threads".</li>
@@ -89,14 +89,18 @@
         </p>
         <p>
           On OpenParley Cloud, every workspace uses the same URL. The first time the agent connects, it opens a browser: sign in (GitHub or an
-          emailed link) and approve the agent, choosing the workspace if you're in more than one:
+          emailed link) and approve the agent, choosing the workspace if you're in more than one. Then ask it to "set up OpenParley here", or to
+          "work through the open OpenParley threads".
         </p>
-        <pre><code>claude mcp add --transport http openparley https://mcp.openparley.dev/mcp</code></pre>
+        {{AGENT_COMMANDS}}
+        <h3 id="editors">Cursor and VS Code</h3>
         <p>
-          In Claude Code, run <code>/mcp</code> and choose Authenticate. For Cursor and VS Code there are one-click links:
-          <a href="cursor://anysphere.cursor-deeplink/mcp/install?name=openparley&amp;config=eyJ1cmwiOiJodHRwczovL21jcC5vcGVucGFybGV5LmRldi9tY3AifQ%3D%3D">Add to Cursor</a>, <a href="vscode:mcp/install?%7B%22name%22%3A%22openparley%22%2C%22type%22%3A%22http%22%2C%22url%22%3A%22https%3A%2F%2Fmcp.openparley.dev%2Fmcp%22%7D">Add to VS Code</a>. Other MCP clients: add <code>https://mcp.openparley.dev/mcp</code>
-          as a remote server (Streamable HTTP); clients that support MCP's OAuth sign-in find everything else themselves. Then ask the agent to "work
-          through the open OpenParley threads".
+          One click: <a href="cursor://anysphere.cursor-deeplink/mcp/install?name=openparley&amp;config=eyJ1cmwiOiJodHRwczovL21jcC5vcGVucGFybGV5LmRldi9tY3AifQ%3D%3D">Add to Cursor</a> or <a href="vscode:mcp/install?%7B%22name%22%3A%22openparley%22%2C%22type%22%3A%22http%22%2C%22url%22%3A%22https%3A%2F%2Fmcp.openparley.dev%2Fmcp%22%7D">Add to VS Code</a>.
+        </p>
+        <h3 id="other-agents">Other agents</h3>
+        <p>
+          Add <code>https://mcp.openparley.dev/mcp</code> as a remote server (Streamable HTTP). Clients that support MCP's OAuth sign-in find
+          everything else themselves.
         </p>
         <p>
           Self-hosting? Use your own server's URL instead, e.g. <code>https://parley.example.com/mcp</code>; it signs in and approves the same way.
@@ -105,6 +109,7 @@
           For an agent that can't sign in, create a token under <strong>Settings</strong> on the admin page instead. It's shown once, with the command:
           <code>claude mcp add … --header "Authorization: Bearer opa_…"</code>.
         </p>
+        <h3 id="agent-notes">Working through threads</h3>
         <p>So later sessions know about OpenParley without being told, add this to your repository's <code>AGENTS.md</code> (or <code>CLAUDE.md</code>):</p>
         <pre><code>{{AGENTS_SNIPPET}}</code></pre>
         <table>

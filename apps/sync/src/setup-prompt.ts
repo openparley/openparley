@@ -59,6 +59,15 @@ If this app has a production site, also say: before this ships, add that site as
 `;
 }
 
+/** Coding agents with a command for it, for setup.md, the docs and the admin page. `signIn` is a command too: typed in the agent when it starts with a slash. */
+export const AGENTS: Array<{ name: string; add: (mcp: string) => string; signIn: string; then?: string }> = [
+  { name: 'Claude Code', add: (mcp) => `claude mcp add --transport http openparley ${mcp}`, signIn: '/mcp', then: 'pick openparley and choose Authenticate' },
+  { name: 'Pi', add: (mcp) => `pi mcp add openparley --url ${mcp}`, signIn: 'pi mcp login openparley' },
+  { name: 'Codex', add: (mcp) => `codex mcp add openparley --url ${mcp}`, signIn: 'codex mcp login openparley' },
+  { name: 'OpenCode', add: (mcp) => `opencode mcp add openparley --url ${mcp}`, signIn: 'opencode mcp auth openparley' },
+  { name: 'Gemini CLI', add: (mcp) => `gemini mcp add --transport http openparley ${mcp}`, signIn: '/mcp auth openparley' },
+];
+
 export function connectPrompt(mcp = 'https://mcp.openparley.dev/mcp'): string {
   return `# Add OpenParley to this project
 
@@ -70,12 +79,12 @@ Skip this if you already have the OpenParley tools (such as \`get_setup\`).
 
 URL: \`${mcp}\` (Streamable HTTP). It signs in through the browser, so there is no API key. New users get an account and a free workspace on the way. Hosting OpenParley yourself? Use \`<your server>/mcp\` instead.
 
-- Claude Code: run \`claude mcp add --transport http openparley ${mcp}\`
+${AGENTS.map(({ name, add, signIn, then }) => `- ${name}: run \`${add(mcp)}\`. To sign in: \`${signIn}\`${then ? `, ${then}` : ''}.`).join('\n')}
 - Cursor: add \`"openparley": { "url": "${mcp}" }\` under \`mcpServers\` in \`.cursor/mcp.json\`.
 - VS Code: add \`"openparley": { "type": "http", "url": "${mcp}" }\` under \`servers\` in \`.vscode/mcp.json\`.
 - Other agents: add the URL as a remote (HTTP) MCP server.
 
-Then ask the user to restart the agent and sign in (Claude Code: \`/mcp\`, pick openparley, Authenticate).
+Then ask the user to sign in, and to restart the agent if the OpenParley tools don't show up.
 
 ## 2. Set it up
 
