@@ -1,5 +1,6 @@
 /** @jsxImportSource hono/jsx */
 import { BRAND_FILES } from '@openparley/brand';
+import { COPY_SCRIPT } from '@openparley/sync';
 import { Hono, type Context } from 'hono';
 import { getConnInfo } from 'hono/bun';
 import { csrf } from 'hono/csrf';
@@ -10,6 +11,9 @@ import { brokerRoutes } from './mcp-broker';
 import { verifyWebhook, WebhookVerificationError } from './polar';
 import { Message } from './views';
 import { workspaceRoutes } from './workspace-routes';
+
+/** The only script on these pages. */
+const COPY_SCRIPT_HASH = `'sha256-${new Bun.CryptoHasher('sha256').update(COPY_SCRIPT).digest('base64')}'`;
 
 /** cloud.<domain>: accounts, agents' sign-in, a workspace's plan and address, and Polar's webhook. */
 export function controlPlane({ cloud, config }: { cloud: Cloud; config: CloudConfig }) {
@@ -59,7 +63,7 @@ export function controlPlane({ cloud, config }: { cloud: Cloud; config: CloudCon
     c.header('Cache-Control', 'no-store');
     c.header(
       'Content-Security-Policy',
-      `default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; font-src 'self'; form-action 'self' ${workspaces} https:${polarHttp}; frame-ancestors 'none'; base-uri 'none'`,
+      `default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; font-src 'self'; script-src ${COPY_SCRIPT_HASH}; form-action 'self' ${workspaces} https:${polarHttp}; frame-ancestors 'none'; base-uri 'none'`,
     );
   });
 

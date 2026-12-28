@@ -1,7 +1,7 @@
 /** @jsxImportSource hono/jsx */
 import type { Database } from 'bun:sqlite';
 import { LIMITS } from '@openparley/protocol';
-import { continueTo, destination, hashToken, randomToken, RateLimiter, redirectMatches, redirectUriProblem } from '@openparley/sync';
+import { continueTo, COPY_SCRIPT, destination, hashToken, randomToken, RateLimiter, redirectMatches, redirectUriProblem, SETUP_REQUEST } from '@openparley/sync';
 import { Hono, type Context } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { cors } from 'hono/cors';
@@ -391,6 +391,8 @@ function ApprovePage({ request, workspaces, cloud, siteUrl, account }: { request
   const { client } = request;
   const title = `Connect ${client.name}?`;
   const host = (slug: string) => new URL(cloud.workspaceUrl(slug)).host;
+  // Someone whose workspace is in use knows the way; the agent's own page after this one can't tell anyone else.
+  const fresh = workspaces.length === 0 || (workspaces.length === 1 && cloud.workspaceRepo(workspaces[0]!).threadsCreated() === 0);
   const local = /^http:\/\/(localhost|127\.0\.0\.1|\[::1\])[:/]/.test(request.redirectUri);
   return (
     <Page title={title} siteUrl={siteUrl} aside={<AccountAside account={account} />}>
@@ -450,6 +452,18 @@ function ApprovePage({ request, workspaces, cloud, siteUrl, account }: { request
           </button>
         </div>
       </form>
+      {fresh && (
+        <div style="margin-top:32px">
+          <p style="margin:0 0 8px">Next, in your app's repository, tell {client.name}:</p>
+          <div class="copy">
+            <pre id="setup-request">{SETUP_REQUEST}</pre>
+            <button type="button" class="secondary" data-copy="setup-request">
+              Copy
+            </button>
+          </div>
+          <script dangerouslySetInnerHTML={{ __html: COPY_SCRIPT }} />
+        </div>
+      )}
     </Page>
   );
 }

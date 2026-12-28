@@ -54,12 +54,16 @@ describe('MCP endpoint', () => {
 
   test('an agent works through a thread: list, read, reply, resolve; its replies are marked as the agent\'s', async () => {
     const { tool, thread, call, project } = await setup();
+    const none = (await tool('list_threads')).structuredContent;
+    expect(none.threads).toEqual([]);
+    expect(none.note).toContain('call get_setup');
     const t = await thread('Padding should be 8px');
     await thread('Wrong colour', '/about');
 
     const listed = await tool('list_threads');
     expect(listed.isError).toBeUndefined();
     expect(listed.structuredContent.threads).toHaveLength(2);
+    expect((await tool('list_threads', { page: '/empty' })).structuredContent).toEqual({ threads: [] });
     expect(JSON.parse(listed.content[0].text)).toEqual(listed.structuredContent);
     const onPricing = (await tool('list_threads', { page: '/pricing' })).structuredContent.threads;
     expect(onPricing).toEqual([

@@ -317,6 +317,11 @@ export class Repo {
     return row ? toUser(row) : null;
   }
 
+  setName(userId: string, name: string): void {
+    this.db.query('UPDATE users SET name = $name WHERE id = $userId').run({ name, userId });
+    this.membersChanged();
+  }
+
   /** False when someone else has (or had) it. */
   setHandle(userId: string, handle: string): boolean {
     const taken = this.db.query('SELECT 1 FROM users WHERE handle = $handle AND id != $userId').get({ handle, userId });

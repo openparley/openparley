@@ -215,7 +215,12 @@ export function webRoutes({ repo, config, setupToken, clientIp, authorize, maile
       if (byEmail?.emailVerified) user = byEmail;
     }
     if (user) {
-      if (identity.githubId && !user.githubId) repo.linkGithub(user.id, identity.githubId, identity.githubLogin ?? null);
+      if (identity.githubId && !user.githubId) {
+        repo.linkGithub(user.id, identity.githubId, identity.githubLogin ?? null);
+        // Added by email alone, so nobody chose this name: take the one from GitHub.
+        const name = nameSchema.safeParse(identity.name);
+        if (name.success && !user.passwordHash && user.name === user.email.split('@')[0]) repo.setName(user.id, name.data);
+      }
       if (confirmed.includes(user.email.toLowerCase())) repo.markEmailVerified(user.id);
       signIn(c, user);
       return c.redirect(safeNext(next));

@@ -1,4 +1,5 @@
 /** @jsxImportSource hono/jsx */
+import { LIMITS } from '@openparley/protocol';
 import { Hono, type Context } from 'hono';
 import type { Child } from 'hono/jsx';
 import type { Config } from './config';
@@ -7,8 +8,8 @@ import type { Notifier } from './notify';
 import { allows, connectUrl, isLoopback, isOrigin, isWildcard, parseOriginEntry } from './origins';
 import { RateLimiter } from './rate-limit';
 import { NOTIFY_LEVELS, type AgentToken, type Invite, type NotificationSettings, type NotifyLevel, type Project, type Repo, type SiteRequest, type User } from './repo';
-import { scriptTag } from './setup-prompt';
-import { agentNameSchema, emailSchema, handleSchema } from './validation';
+import { SETUP_REQUEST, scriptTag } from './setup-prompt';
+import { agentNameSchema, emailSchema, handleSchema, nameSchema } from './validation';
 import { COPY_SCRIPT, ErrorBox, Message, Page } from './views';
 import type { External, WebEnv as Env } from './web';
 
@@ -106,7 +107,7 @@ export function adminRoutes({ repo, config, mailer, notifier, external, canSignI
 
   routes.get('/settings', (c) => {
     const saved = c.req.query('saved');
-    return requireUser(c) ?? renderSettings(c, saved === 'notifications' || saved === 'handle' ? { saved } : undefined);
+    return requireUser(c) ?? renderSettings(c, saved === 'notifications' || saved === 'handle' || saved === 'name' ? { saved } : undefined);
   });
 
   // --- sites -----------------------------------------------------------------
@@ -275,6 +276,15 @@ export function adminRoutes({ repo, config, mailer, notifier, external, canSignI
 
   // --- your account ----------------------------------------------------------
 
+  routes.post('/name', async (c) => {
+    const denied = requireUser(c);
+    if (denied) return denied;
+    const name = nameSchema.safeParse((await c.req.parseBody()).name);
+    if (!name.success) return renderSettings(c, { error: name.error.issues[0]!.message }, 400);
+    repo.setName(c.get('user')!.id, name.data);
+    return c.redirect('/admin/settings?saved=name#account', 303);
+  });
+
   routes.post('/handle', async (c) => {
     const denied = requireUser(c);
     if (denied) return denied;
@@ -368,7 +378,7 @@ type Flash =
   | { invite: string; to?: string; mail?: 'sent' | 'off' | 'failed' }
   | { agent: { name: string; token: string } }
   | { welcome: true }
-  | { saved: 'notifications' | 'handle' }
+  | { saved: 'notifications' | 'handle' | 'name' }
   | { confirmation: string };
 
 // --- views -----------------------------------------------------------------
@@ -433,7 +443,7 @@ function StartPage({ user, publicUrl, mcpUrl, projects, nonce }: { user: User; p
       </section>
       <section>
         <h2 style="margin-top:0">2. Tell it</h2>
-        <Copyable id="tell" text="Set up OpenParley here" />
+        <Copyable id="tell" text={SETUP_REQUEST} />
         <details>
           <summary>No agent? Add the script tag yourself</summary>
           <p>Put this in the head of every page, in every environment:</p>
@@ -916,11 +926,28 @@ function SettingsPage(props: {
             </button>
           </form>
         )}
+        <DisplayName user={user} saved={!!flash && 'saved' in flash && flash.saved === 'name'} />
         <Github user={user} external={external} canDisconnect={canDisconnectGithub} />
         <Notifications user={user} projects={projects} {...notifications} saved={flash && 'saved' in flash ? flash.saved : null} />
       </Setting>
       <Script nonce={nonce} code={COPY_SCRIPT} />
     </Page>
+  );
+}
+
+function DisplayName({ user, saved }: { user: User; saved: boolean }) {
+  return (
+    <form method="post" action="/admin/name">
+      {saved && <p class="ok">Name saved.</p>}
+      <label for="name">Your name</label>
+      <div class="row">
+        <input id="name" name="name" value={user.name} required maxlength={LIMITS.authorName} autocomplete="name" style="flex:1;width:auto" />
+        <button type="submit" class="secondary">
+          Save
+        </button>
+      </div>
+      <span class="muted">Shown on everything you write, including your earlier comments.</span>
+    </form>
   );
 }
 
@@ -965,7 +992,7 @@ function Notifications({
   channels,
   quietSeconds,
   saved,
-}: NotificationProps & { user: User; projects: Project[]; saved: 'notifications' | 'handle' | null }) {
+}: NotificationProps & { user: User; projects: Project[]; saved: 'notifications' | 'handle' | 'name' | null }) {
   const admin = user.role !== 'member';
   return (
     <>

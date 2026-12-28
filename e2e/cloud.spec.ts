@@ -41,7 +41,7 @@ test('a provisioned cloud workspace works end to end, and can be paused', async 
   await site.locator('#cta').click();
   await site.getByRole('dialog', { name: 'New thread' }).getByRole('textbox').fill('Hosted on Cloud');
   await site.getByRole('dialog', { name: 'New thread' }).getByRole('button', { name: 'Post' }).click();
-  await expect(site.getByRole('dialog', { name: 'Thread' }).getByText('olivia', { exact: true })).toBeVisible();
+  await expect(site.getByRole('dialog', { name: 'Thread' }).getByText('Olivia', { exact: true })).toBeVisible();
 
   // Pausing the workspace takes effect on the next request: people land on its page on the control plane.
   cli('suspend', slug);

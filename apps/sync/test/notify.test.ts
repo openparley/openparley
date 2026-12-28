@@ -74,6 +74,18 @@ describe('mention names', () => {
     expect(make('Quinn QA')).toBe('quinn.qa');
   });
 
+  test('everyone sets their own display name; the mention name stays', async () => {
+    const { repo, mia } = await team();
+    const id = repo.findActiveUserByEmail('mia@example.com')!.id;
+    expect((await mia.b.post('/admin/name', { name: '  Mia <b>de Vries</b> ' })).headers.get('location')).toBe('/admin/settings?saved=name#account');
+    expect(repo.findActiveUser(id)).toMatchObject({ name: 'Mia <b>de Vries</b>', handle: 'mia' });
+    const page = await (await mia.b.request('/admin/settings?saved=name')).text();
+    expect(page).toContain('Name saved.');
+    expect(page).not.toContain('<b>de Vries');
+    for (const bad of ['   ', 'x'.repeat(500)]) expect((await mia.b.post('/admin/name', { name: bad })).status).toBe(400);
+    expect(repo.findActiveUser(id)!.name).toBe('Mia <b>de Vries</b>');
+  });
+
   test('everyone changes their own on the admin page; taken and malformed names are refused', async () => {
     const { repo, olivia, mia } = await team();
     const id = repo.findActiveUserByEmail('mia@example.com')!.id;

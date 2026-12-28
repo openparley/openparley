@@ -67,6 +67,18 @@ describe('hand-off from a trusted front door', () => {
     expect(repo.findActiveUserByGithub('7')?.email).toBe('olivia@example.com');
   });
 
+  test('an owner added by email alone gets their GitHub name at the first sign-in, not later', async () => {
+    const { repo, browser, handoff } = setup();
+    repo.makeOwner('mia@example.com');
+    const name = () => repo.findActiveUserByEmail('mia@example.com')!.name;
+    expect(name()).toBe('mia');
+    await handoff(browser(), GITHUB);
+    expect(name()).toBe('Mia');
+    repo.setName(repo.findActiveUserByEmail('mia@example.com')!.id, 'mia');
+    await handoff(browser(), GITHUB);
+    expect(name()).toBe('mia');
+  });
+
   test('a signed-in person connects GitHub; a GitHub account belongs to one person', async () => {
     const { repo, browser, owner, invited, handoff } = setup();
     const { b } = await owner();

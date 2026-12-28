@@ -7,7 +7,8 @@ const mcpUrl = `http://mcp.localhost:${CLOUD_PORT}/mcp`;
 const AGENT_CALLBACK = 'http://127.0.0.1:33418/callback';
 const VERIFIER = 'e2e-agent-verifier-'.padEnd(64, 'x');
 
-test('connecting an agent is the whole start: sign in, approve, and it has a workspace to set up', async ({ page, request }) => {
+test('connecting an agent is the whole start: sign in, approve, and it has a workspace to set up', async ({ page, request, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: control });
   // An agent registers with the shared URL's sign-in server and sends the browser to sign in.
   const registered = await (await request.post(`${control}/oauth/register`, { data: { client_name: 'Claude Code', redirect_uris: [AGENT_CALLBACK] } })).json();
   const challenge = createHash('sha256').update(VERIFIER).digest('base64url');
@@ -18,6 +19,10 @@ test('connecting an agent is the whole start: sign in, approve, and it has a wor
   await page.getByRole('link', { name: 'Continue with GitHub' }).click();
   await page.getByRole('link', { name: 'new-dev' }).click();
   await expect(page.getByRole('heading', { name: 'Connect Claude Code?' })).toBeVisible();
+  // The next step, on the last page that is ours. Copying runs a script the page's CSP has to allow.
+  await page.getByRole('button', { name: 'Copy' }).click();
+  await expect(page.getByRole('button', { name: 'Copied' })).toBeVisible();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('Set up OpenParley here');
   // Cloud sends the browser on to the agent's own callback (nothing listens there in this test).
   const handedBack = page.waitForRequest((r) => r.url().startsWith(AGENT_CALLBACK));
   await page.getByRole('button', { name: 'Approve' }).click();

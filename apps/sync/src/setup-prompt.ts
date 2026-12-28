@@ -1,6 +1,9 @@
 // How a coding agent adds OpenParley to an app. The `get_setup` MCP tool answers with `setupInstructions`,
 // filled in for the project. openparley.dev/setup.md is `connectPrompt`: it only gets an agent that far.
 
+/** What people type to have a connected agent call `get_setup`. */
+export const SETUP_REQUEST = 'Set up OpenParley here';
+
 export const AGENTS_SNIPPET = `## OpenParley
 
 Feedback on the UI lives in OpenParley threads, pinned to elements of the running site (MCP server \`openparley\`).

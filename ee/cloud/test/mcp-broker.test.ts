@@ -208,6 +208,7 @@ describe('one MCP URL for every workspace', () => {
     const consent = await me.go(`${CONTROL}/auth/github?${new URLSearchParams({ next: new URL(login.url).searchParams.get('next')! })}`);
     expect(consent.html).toContain('Your new workspace');
     expect(consent.html).toContain('olivia-dev.parley.test');
+    expect(consent.html).toContain('Set up OpenParley here');
     expect(cloud.stats().workspaces).toBe(0);
     const approve = () => me.post(`${CONTROL}/oauth/authorize`, { ...hiddenInputs(consent.html), decision: 'approve' });
     const code = new URL((await approve()).url).searchParams.get('code')!;

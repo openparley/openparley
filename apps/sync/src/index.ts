@@ -9,5 +9,7 @@ export { openInstance, type Instance } from './instance';
 export { logMailer, resendMailer, type Mail, type MailConfig, type Mailer } from './mail';
 export { RateLimiter } from './rate-limit';
 export type { User } from './repo';
+export { SETUP_REQUEST } from './setup-prompt';
 export { emailSchema } from './validation';
+export { COPY_SCRIPT } from './views';
 export { Notifier, type Channel, type Digest, type DigestEvent, type DigestThread } from './notify';

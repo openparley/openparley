@@ -8,6 +8,7 @@ import { hashToken } from './crypto';
 import { RateLimiter } from './rate-limit';
 import type { OAuthClient, OAuthTokens, Repo } from './repo';
 import { agentNameSchema } from './validation';
+import { SETUP_REQUEST } from './setup-prompt';
 import { ErrorBox, Page } from './views';
 import type { WebEnv } from './web';
 
@@ -173,7 +174,7 @@ export function authorizeRoutes({ repo, config }: { repo: Repo; config: Config }
     if ('error' in request) return continueTo(c, request.error);
     const here = new URL(c.req.url);
     if (!c.get('user')) return c.redirect(`/login?next=${encodeURIComponent(here.pathname + here.search)}`);
-    return c.html(<ConsentPage request={request} workspace={workspace} userName={c.get('user')!.name} />);
+    return c.html(<ConsentPage request={request} workspace={workspace} userName={c.get('user')!.name} fresh={repo.threadsCreated() === 0} />);
   });
 
   authorize.post('/', async (c) => {
@@ -187,7 +188,7 @@ export function authorizeRoutes({ repo, config }: { repo: Repo; config: Config }
     if (!user) return c.redirect(`/login?next=${encodeURIComponent(`/oauth/authorize?${fields}`)}`);
     if (fields.get('decision') !== 'approve') return continueTo(c, redirectWithParams(request, { error: 'access_denied', error_description: 'The user declined.' }, urls));
     const name = agentNameSchema.safeParse(fields.get('name'));
-    if (!name.success) return c.html(<ConsentPage request={request} workspace={workspace} userName={user.name} error={name.error.issues[0]!.message} />, 400);
+    if (!name.success) return c.html(<ConsentPage request={request} workspace={workspace} userName={user.name} fresh={repo.threadsCreated() === 0} error={name.error.issues[0]!.message} />, 400);
     const code = repo.createOAuthCode({
       clientId: request.client.id,
       userId: user.id,
@@ -273,7 +274,7 @@ export function destination(uri: string): string {
   return `the app that opens ${url.protocol}// links`;
 }
 
-function ConsentPage({ request, workspace, userName, error }: { request: AuthorizeRequest; workspace: string; userName: string; error?: string }) {
+function ConsentPage({ request, workspace, userName, fresh, error }: { request: AuthorizeRequest; workspace: string; userName: string; fresh: boolean; error?: string }) {
   const defaultName = request.client.name.slice(0, LIMITS.agentName);
   return (
     <Page title="Connect an agent?">
@@ -312,6 +313,11 @@ function ConsentPage({ request, workspace, userName, error }: { request: Authori
           </button>
         </div>
       </form>
+      {fresh && (
+        <p>
+          Next, in your app's repository, tell your agent: <code>{SETUP_REQUEST}</code>
+        </p>
+      )}
     </Page>
   );
 }
