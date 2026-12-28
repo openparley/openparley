@@ -1,15 +1,11 @@
 import type { Cloud } from './cloud';
 import type { CloudConfig } from './config';
-import { slugProblem, type Tenant } from './control';
+import type { Tenant } from './control';
 import type { Mailer } from './mailer';
-import { isPaidPlanId, isPlanId, planLimits, PLANS, type Plan } from './plans';
-import type { PolarEvent, PolarSubscription } from './polar';
+import { isPlanId, planLimits, PLANS, type Plan } from './plans';
+import type { PolarClient, PolarEvent, PolarSubscription } from './polar';
 
 export type EventOutcome = 'processed' | 'duplicate';
-
-/** Upgrade link in the "subscription ended" email; a fresh one can be requested from the workspace's page. */
-export const ENDED_EMAIL_LINK_MS = 30 * 24 * 60 * 60 * 1000;
-export const REQUESTED_RENEWAL_MS = 24 * 60 * 60 * 1000;
 
 /**
  * Turns Polar subscription events into workspace plans. Every `subscription.*` event carries the
@@ -25,6 +21,8 @@ export class Billing {
     private readonly cloud: Cloud,
     private readonly config: CloudConfig,
     private readonly mailer: Mailer,
+    /** Null when Polar isn't configured: every workspace stays free. */
+    readonly polar: PolarClient | null,
   ) {}
 
   /** Applies a verified event. Throws (so Polar retries) only if nothing was committed. */
@@ -60,7 +58,7 @@ export class Billing {
     const tenant = control.findBySubscription(sub.id);
     if (!tenant) {
       if (standing !== 'paid') return null;
-      return typeof sub.metadata.renew === 'string' ? this.renew(sub, sub.metadata.renew) : this.provision(sub);
+      return this.subscribe(sub);
     }
     if (!standing) return null;
 
@@ -77,63 +75,31 @@ export class Billing {
     return resumed ? () => this.mailUpgraded(control.find(tenant.slug)!) : null;
   }
 
-  private provision(sub: PolarSubscription): (() => Promise<void>) | null {
+  /** A new subscription for a workspace on Free: it takes over from the one that ended, if any. */
+  private subscribe(sub: PolarSubscription): (() => Promise<void>) | null {
     const { control } = this.cloud;
-    const signupId = sub.metadata.signup;
-    const signup = typeof signupId === 'string' ? control.findSignup(signupId) : null;
-    if (!signup) {
-      console.error(`Subscription ${sub.id} is active but has no matching sign-up (metadata.signup = ${String(signupId)}). Provision it by hand.`);
-      return null;
-    }
-    if (signup.tenantSlug) return null;
-    const plan = this.planForProduct(sub.product_id) ?? (isPaidPlanId(signup.plan) ? PLANS[signup.plan] : PLANS.team);
-    const account = signup.accountId ? this.cloud.accounts.find(signup.accountId) : null;
-    const tenant = control.create({
-      // The reservation can lapse while someone sits on the checkout page; they paid, so they still get a workspace.
-      slug: freeSlug(signup.slug, (slug) => !control.find(slug)),
-      name: signup.name,
-      plan: plan.id,
-      ...planLimits(plan),
-      billingEmail: sub.customer?.email ?? signup.email,
-      polarCustomerId: sub.customer_id,
-      polarSubscriptionId: sub.id,
-      verifiedOwnerEmail: account?.email ?? null,
-    });
-    control.completeSignup(signup.id, tenant.slug);
-    return async () => {
-      // Sign-up needs a Cloud account, so there is one; a sign-up from before that is left to an operator (`cli owner`).
-      if (account) this.cloud.createOwner(tenant, account);
-      else console.error(`${tenant.slug} was paid for without a Cloud account. Give it an owner: cli owner ${tenant.slug} <email>`);
-      await this.mailReady(tenant);
-    };
-  }
-
-  /** A new subscription for a free workspace: it takes over from the one that ended, if any. */
-  private renew(sub: PolarSubscription, ref: string): (() => Promise<void>) | null {
-    const { control } = this.cloud;
-    // Checkouts name the workspace by id; ones started before ids existed name it by slug.
-    const tenant = control.findById(ref) ?? control.find(ref);
-    const slug = tenant?.slug ?? ref;
+    const id = sub.metadata.workspace;
+    const tenant = typeof id === 'string' ? control.findById(id) : null;
     if (!tenant) {
-      console.error(`Subscription ${sub.id} renews "${slug}", which doesn't exist. Refund it or provision by hand.`);
+      console.error(`Subscription ${sub.id} is paid but names no workspace (metadata.workspace = ${String(id)}). Refund it, or link it by hand.`);
       return null;
     }
     const current = tenant.polarSubscriptionId ? control.findSubscription(tenant.polarSubscriptionId) : null;
     if (current && subscriptionStanding(current.status as PolarSubscription['status']) === 'paid') {
       // E.g. two checkouts paid from two tabs. Never silently bill twice for one workspace.
-      console.error(`Subscription ${sub.id} renews "${slug}", which is already paid by ${current.id}. Refund one of them.`);
+      console.error(`Subscription ${sub.id} is for "${tenant.slug}", which is already paid by ${current.id}. Refund one of them.`);
       return null;
     }
     // Someone paid; never leave them on the free plan's limits because a product id was unexpected.
     const plan = this.planForProduct(sub.product_id) ?? PLANS.team;
-    control.update(slug, {
+    control.update(tenant.slug, {
       polarSubscriptionId: sub.id,
       polarCustomerId: sub.customer_id,
       billingEmail: sub.customer?.email ?? tenant.billingEmail,
       plan: plan.id,
       ...planLimits(plan),
     });
-    const upgraded = control.find(slug)!;
+    const upgraded = control.findById(tenant.id)!;
     return () => this.mailUpgraded(upgraded);
   }
 
@@ -144,42 +110,27 @@ export class Billing {
       to: tenant.billingEmail,
       replyTo: this.config.supportEmail ?? undefined,
       subject: `${tenant.name} is now on OpenParley ${planName}`,
-      text: `"${tenant.name}" (${this.cloud.workspaceUrl(tenant.slug)}) is now on the ${planName} plan: invite your whole team from its admin page. Thanks!`,
+      text: `"${tenant.name}" (${this.cloud.workspaceUrl(tenant.slug)}) is now on the ${planName} plan: invite your whole team from its admin page. Thanks!\n\nInvoices, payment method and cancellation: ${this.planUrl(tenant)}`,
     });
   }
 
-  /** Emails a link that lets the billing contact upgrade a free workspace. */
-  async sendRenewalLink(tenant: Tenant): Promise<void> {
-    if (!tenant.billingEmail) throw new Error(`${tenant.slug} has no billing contact.`);
-    const link = this.cloud.renewalUrl(tenant.slug, REQUESTED_RENEWAL_MS);
-    await this.mailer.send({
-      to: tenant.billingEmail,
-      subject: `Upgrade your OpenParley workspace ${tenant.name}`,
-      text: [
-        `Someone asked to upgrade "${tenant.name}" to a paid plan. To pay, open:`,
-        link,
-        '',
-        "The link works for 24 hours. If you didn't ask for this, ignore this email.",
-      ].join('\n'),
-      replyTo: this.config.supportEmail ?? undefined,
-    });
+  /**
+   * Best effort: free workspaces appear in Polar, and a later upgrade checks out as this customer.
+   */
+  async linkCustomer(tenant: Tenant): Promise<void> {
+    if (!this.polar || !tenant.billingEmail) return;
+    try {
+      const polarCustomerId = await this.polar.ensureCustomer({ email: tenant.billingEmail, name: tenant.name, metadata: { workspace: tenant.id } });
+      // Its address may have changed meanwhile, and a checkout may have linked the customer who paid.
+      const now = this.cloud.control.findById(tenant.id);
+      if (now && !now.polarCustomerId) this.cloud.control.update(now.slug, { polarCustomerId });
+    } catch (error) {
+      console.error(`Couldn't create a Polar customer for ${tenant.slug}:`, error);
+    }
   }
 
-  private async mailReady(tenant: Tenant) {
-    const portal = this.config.polar?.portalUrl;
-    await this.mailer.send({
-      to: tenant.billingEmail!,
-      replyTo: this.config.supportEmail ?? undefined,
-      subject: `Your OpenParley workspace ${tenant.name} is ready`,
-      text: [
-        `Your OpenParley workspace "${tenant.name}" is ready at ${this.cloud.workspaceUrl(tenant.slug)}`,
-        '',
-        'Open it from your OpenParley account:',
-        `${this.cloud.controlUrl()}/open/${tenant.id}`,
-        '',
-        ...(portal ? [`Invoices, payment method and cancellation: ${portal}`] : []),
-      ].join('\n'),
-    });
+  planUrl(tenant: Tenant): string {
+    return `${this.cloud.controlUrl()}/workspaces/${tenant.id}`;
   }
 
   private async mailEnded(tenant: Tenant) {
@@ -197,10 +148,8 @@ export class Billing {
           ? `Free is for ${free} people and this workspace has ${members} members, so nobody can start new threads until it upgrades or members are removed.`
           : `Free is for ${free} people; inviting more needs Team again.`,
         '',
-        'To upgrade again, open:',
-        this.cloud.renewalUrl(tenant.slug, ENDED_EMAIL_LINK_MS),
-        '',
-        `That link works for 30 days. After that, visit ${this.cloud.controlUrl()}/workspaces/${tenant.slug} to get a new one.`,
+        'Its owner can upgrade again here:',
+        this.planUrl(tenant),
       ].join('\n'),
     });
   }
@@ -235,12 +184,4 @@ function isSubscription(data: unknown): data is PolarSubscription {
     typeof sub.metadata === 'object' &&
     sub.metadata !== null
   );
-}
-
-export function freeSlug(wanted: string, free: (slug: string) => boolean): string {
-  if (free(wanted)) return wanted;
-  for (let n = 2; ; n++) {
-    const candidate = `${wanted.slice(0, 32 - `-${n}`.length).replace(/-+$/, '')}-${n}`;
-    if (!slugProblem(candidate) && free(candidate)) return candidate;
-  }
 }

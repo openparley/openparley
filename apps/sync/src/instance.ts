@@ -15,7 +15,7 @@ export interface Instance {
 
 /** One organization's server: its database (migrated) plus the HTTP app on top of it. */
 export function openInstance(
-  options: { config: Config; setupToken: string; mailer?: Mailer | null } & Pick<AppOptions, 'verifiedOwnerEmail' | 'onMembersChanged'>,
+  options: { config: Config; mailer?: Mailer | null } & Pick<AppOptions, 'setupToken' | 'onMembersChanged'>,
 ): Instance {
   const db = openDatabase(options.config.databasePath);
   const { app, repo, notifier } = createApp({ ...options, db });

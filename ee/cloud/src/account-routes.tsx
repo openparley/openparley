@@ -5,14 +5,12 @@ import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import { ACCOUNT_SESSION_TTL, type Account } from './accounts';
 import type { Cloud } from './cloud';
 import type { CloudConfig } from './config';
-import type { Tenant } from './control';
-import { isPlanId, PLANS } from './plans';
-import { Message, Page } from './views';
+import { ErrorBox, Message, Page } from './views';
 
 export const ACCOUNT_COOKIE = 'openparley_account';
 const GITHUB_STATE = 'openparley_github';
 
-export type AccountEnv = { Variables: { nonce: string; account: Account | null } };
+export type AccountEnv = { Variables: { account: Account | null } };
 
 /** A path on a workspace (it checks again before redirecting). */
 const workspacePath = (next: string | undefined | null) => (next && next.startsWith('/') && !next.startsWith('//') && !next.startsWith('/\\') ? next : '/admin');
@@ -23,14 +21,30 @@ export function safeNext(next: string | undefined | null): string {
 }
 
 /**
- * Cloud accounts on cloud.<domain>: sign in with GitHub or an emailed link, see your workspaces, open
- * one (a signed hand-off: the workspace decides who you are there). Workspaces also start GitHub
+ * Cloud accounts on cloud.<domain>: one page to sign in or sign up, with GitHub or an emailed link; then
+ * into your workspace (a signed hand-off: the workspace decides who you are there). Workspaces also start GitHub
  * sign-in here (`/auth/github?workspace=<id>`), because GitHub can't call back to every subdomain.
  */
 export function accountRoutes(app: Hono<AccountEnv>, { cloud, config, base, clientIp }: { cloud: Cloud; config: CloudConfig; base: string; clientIp: (c: Context) => string }) {
   const secure = config.scheme === 'https';
   const linkPerIp = new RateLimiter(10, 60 * 60 * 1000);
   const linkPerEmail = new RateLimiter(3, 60 * 60 * 1000);
+  const workspacesPerIp = new RateLimiter(20, 60 * 60 * 1000);
+
+  const loginPage = (next: string, error?: string) => (
+    <LoginPage
+      agent={agentWaiting(next)}
+      githubUrl={config.github ? `/auth/github?${new URLSearchParams({ next })}` : null}
+      next={next}
+      siteUrl={config.siteUrl}
+      error={error}
+    />
+  );
+  /** The app whose sign-in is waiting for this one. */
+  const agentWaiting = (next: string): string | null => {
+    const url = new URL(next, base);
+    return url.pathname === '/oauth/authorize' ? (cloud.broker.findClient(url.searchParams.get('client_id') ?? '')?.name ?? null) : null;
+  };
 
   app.use('*', async (c, next) => {
     const token = getCookie(c, ACCOUNT_COOKIE);
@@ -54,8 +68,7 @@ export function accountRoutes(app: Hono<AccountEnv>, { cloud, config, base, clie
     const workspace = c.req.query('workspace');
     const next = workspace ? `/open/${encodeURIComponent(workspace)}?${new URLSearchParams({ next: workspacePath(c.req.query('next')) })}` : safeNext(c.req.query('next'));
     if (c.get('account')) return c.redirect(next);
-    const githubUrl = `/auth/github?${new URLSearchParams(workspace ? { workspace, next: workspacePath(c.req.query('next')) } : { next })}`;
-    return c.html(<LoginPage githubUrl={config.github ? githubUrl : null} next={next} siteUrl={config.siteUrl} />);
+    return c.html(loginPage(next));
   });
 
   // --- GitHub ------------------------------------------------------------------
@@ -111,8 +124,7 @@ export function accountRoutes(app: Hono<AccountEnv>, { cloud, config, base, clie
     const form = await c.req.parseBody();
     const next = safeNext(String(form.next ?? ''));
     const email = emailSchema.safeParse(String(form.email ?? '').trim());
-    const page = (error: string, status: 400 | 429 | 502) =>
-      c.html(<LoginPage githubUrl={config.github ? `/auth/github?${new URLSearchParams({ next })}` : null} next={next} siteUrl={config.siteUrl} error={error} />, status);
+    const page = (error: string, status: 400 | 429 | 502) => c.html(loginPage(next, error), status);
     if (!email.success) return page(email.error.issues[0]!.message, 400);
     const ip = clientIp(c);
     const address = email.data.toLowerCase();
@@ -143,7 +155,7 @@ export function accountRoutes(app: Hono<AccountEnv>, { cloud, config, base, clie
         <h1>Sign in to OpenParley</h1>
         <form method="post" action="/login/link" class="box">
           <input type="hidden" name="token" value={c.req.query('token') ?? ''} />
-          <p style="margin:0">Continue to your workspaces.</p>
+          <p style="margin:0">One click and you're in.</p>
           <button type="submit">Sign in</button>
         </form>
       </Page>,
@@ -168,34 +180,31 @@ export function accountRoutes(app: Hono<AccountEnv>, { cloud, config, base, clie
 
   // --- your workspaces -----------------------------------------------------------
 
-  // --- renaming (owners) ---------------------------------------------------------
-
-  const ownedBy = (account: Account, id: string) => {
-    const tenant = cloud.control.findById(id);
-    const owner = tenant && cloud.accounts.memberships(account).some((m) => m.tenantId === tenant.id && m.role === 'owner');
-    return owner ? tenant : null;
+  const start = (c: Context, account: Account) => {
+    const ip = clientIp(c);
+    if (workspacesPerIp.blocked(ip)) return c.html(<Message title="Too many new workspaces">Too many were started from your network. Try again in an hour.</Message>, 429);
+    workspacesPerIp.fail(ip);
+    return c.redirect(cloud.handoffUrl(cloud.startWorkspace(account), account), 303);
   };
 
-  app.get('/rename/:id', (c) => {
+  // Straight into your workspace; your first one is made on the spot.
+  app.get('/', (c) => {
     const account = c.get('account');
-    if (!account) return c.redirect(`/login?next=${encodeURIComponent(c.req.path)}`);
-    const tenant = ownedBy(account, c.req.param('id'));
-    if (!tenant) return c.html(<Message title="Owners only">Only the owner of a workspace can change its address.</Message>, 403);
-    return c.html(<RenamePage tenant={tenant} cloud={cloud} account={account} value={tenant.slug} />);
+    if (!account) return c.redirect('/login');
+    const mine = cloud.accounts.memberships(account);
+    if (mine.length === 0) return start(c, account);
+    return c.redirect(mine.length === 1 ? `/open/${mine[0]!.tenantId}` : '/workspaces');
   });
 
-  app.post('/rename/:id', async (c) => {
+  app.get('/workspaces', (c) => {
     const account = c.get('account');
-    if (!account) return c.redirect('/login', 303);
-    const tenant = ownedBy(account, c.req.param('id'));
-    if (!tenant) return c.html(<Message title="Owners only">Only the owner of a workspace can change its address.</Message>, 403);
-    const slug = String((await c.req.parseBody()).slug ?? '').trim().toLowerCase();
-    try {
-      cloud.rename(tenant, slug);
-    } catch (error) {
-      return c.html(<RenamePage tenant={tenant} cloud={cloud} account={account} value={slug} error={(error as Error).message} />, 400);
-    }
-    return c.redirect('/', 303);
+    if (!account) return c.redirect('/login?next=/workspaces');
+    return c.html(<WorkspacesPage account={account} cloud={cloud} siteUrl={config.siteUrl} />);
+  });
+
+  app.post('/workspaces', (c) => {
+    const account = c.get('account');
+    return account ? start(c, account) : c.redirect('/login', 303);
   });
 
   // Hands off to any workspace: the workspace decides who you are there (a member, someone with an invite, or nobody).
@@ -205,47 +214,35 @@ export function accountRoutes(app: Hono<AccountEnv>, { cloud, config, base, clie
     if (!account) return c.redirect(`/login?next=${encodeURIComponent(here)}`);
     const tenant = cloud.control.findById(c.req.param('id'));
     if (!tenant) return c.html(<Message title="No such workspace">That workspace doesn't exist (anymore).</Message>, 404);
-    if (tenant.status !== 'active') return c.redirect(`/workspaces/${tenant.slug}`);
+    if (tenant.status !== 'active') return c.redirect(`/workspaces/${tenant.id}`);
     return c.redirect(cloud.handoffUrl(tenant, account, workspacePath(c.req.query('next'))), 302);
   });
 }
 
-/** The signed-in home page: every workspace you belong to. */
-export function WorkspacesPage({ account, cloud, siteUrl }: { account: Account; cloud: Cloud; siteUrl: string | null }) {
-  const rows = cloud.accounts
-    .memberships(account)
-    .map((m) => ({ m, tenant: cloud.control.findById(m.tenantId) }))
-    .filter((row) => !!row.tenant);
-  const billing = rows.filter(({ tenant }) => tenant!.billingEmail?.toLowerCase() === account.email);
+/** Every workspace you belong to, for people in several. */
+function WorkspacesPage({ account, cloud, siteUrl }: { account: Account; cloud: Cloud; siteUrl: string | null }) {
+  const rows = cloud.accounts.memberships(account).flatMap((m) => {
+    const tenant = cloud.control.findById(m.tenantId);
+    return tenant ? [{ role: m.role, tenant }] : [];
+  });
   return (
     <Page title="Your workspaces" siteUrl={siteUrl} aside={<AccountAside account={account} />}>
       <h1>Your workspaces</h1>
-      {rows.length === 0 ? (
-        <p>
-          No workspaces for {account.email}
-          {account.githubLogin ? ` or GitHub ${account.githubLogin}` : ''} yet. Start one, or ask a teammate for an invite. A workspace you already
-          use shows up here once your email there is confirmed (its admin page has the button).
-        </p>
-      ) : (
+      {rows.length > 0 && (
         <section>
           <table>
-            {rows.map(({ m, tenant }, i) => (
+            {rows.map(({ role, tenant }) => (
               <tr>
                 <td>
-                  <strong>{tenant!.name}</strong>
+                  <strong>{tenant.name}</strong>
                   <br />
                   <span class="muted">
-                    {new URL(cloud.workspaceUrl(tenant!.slug)).host} · {m.role} · {isPlanId(tenant!.plan) ? PLANS[tenant!.plan].name : 'custom'}
-                    {tenant!.status === 'suspended' ? ' · paused' : ''}
+                    {new URL(cloud.workspaceUrl(tenant.slug)).host} · {role}
+                    {tenant.status === 'suspended' ? ' · paused' : ''}
                   </span>
                 </td>
                 <td class="actions">
-                  {m.role === 'owner' && (
-                    <a class="muted" style="margin-right:12px" href={`/rename/${tenant!.id}`}>
-                      Change address
-                    </a>
-                  )}
-                  <a class={i === 0 ? 'button' : 'button secondary'} href={`/open/${tenant!.id}`}>
+                  <a class="button" href={`/open/${tenant.id}`}>
                     Open
                   </a>
                 </td>
@@ -254,40 +251,10 @@ export function WorkspacesPage({ account, cloud, siteUrl }: { account: Account; 
           </table>
         </section>
       )}
-      <a class="button secondary" href="/signup">
-        Create a workspace
-      </a>
-      {billing.map(({ tenant }) => (
-        <p class="muted">
-          Billing for {tenant!.name}: <a href={`/workspaces/${tenant!.slug}`}>plan and upgrades</a>.
-        </p>
-      ))}
-    </Page>
-  );
-}
-
-function RenamePage({ tenant, cloud, account, value, error }: { tenant: Tenant; cloud: Cloud; account: Account; value: string; error?: string }) {
-  const current = new URL(cloud.workspaceUrl(tenant.slug)).host;
-  const domain = current.slice(tenant.slug.length + 1);
-  return (
-    <Page title={`Address of ${tenant.name}`} aside={<AccountAside account={account} />}>
-      <h1>Address of {tenant.name}</h1>
-      {error && (
-        <p class="error" role="alert">
-          {error}
-        </p>
-      )}
-      <form method="post" class="box">
-        <label for="slug">Address</label>
-        <div class="address">
-          <input id="slug" name="slug" required maxlength={32} pattern="[a-z0-9](?:[a-z0-9\-]{0,30}[a-z0-9])?" value={value} />
-          <span class="muted">.{domain}</span>
-        </div>
-        <p class="notice" style="margin:12px 0 0">
-          <strong>{current}</strong> keeps working: script tags, share links, connected agents and sign-in on your sites. Opening the admin page there
-          takes people to the new address.
-        </p>
-        <button type="submit">Save</button>
+      <form method="post" action="/workspaces">
+        <button type="submit" class="secondary">
+          New workspace
+        </button>
       </form>
     </Page>
   );
@@ -304,15 +271,15 @@ export function AccountAside({ account }: { account: Account }) {
   );
 }
 
-function LoginPage({ githubUrl, next, siteUrl, error }: { githubUrl: string | null; next: string; siteUrl: string | null; error?: string }) {
+/** Signing in and signing up are the same page: a new address simply gets an account. */
+function LoginPage(props: { agent: string | null; githubUrl: string | null; next: string; siteUrl: string | null; error?: string }) {
+  const { agent, githubUrl, next, siteUrl, error } = props;
+  const title = agent ? `Sign in to connect ${agent}` : 'Sign in to OpenParley';
   return (
-    <Page title="Sign in" siteUrl={siteUrl}>
-      <h1>Sign in to OpenParley</h1>
-      {error && (
-        <p class="error" role="alert">
-          {error}
-        </p>
-      )}
+    <Page title={title} siteUrl={siteUrl}>
+      <h1>{title}</h1>
+      <p>New here? This creates your account. Free for you and one teammate.</p>
+      <ErrorBox error={error} />
       <div class="box">
         {githubUrl && (
           <>
@@ -331,10 +298,12 @@ function LoginPage({ githubUrl, next, siteUrl, error }: { githubUrl: string | nu
           </button>
         </form>
       </div>
-      <p class="muted">Signs you in to all your workspaces at once. Running your own OpenParley server? Sign in there instead.</p>
-      <p>
-        No workspace yet? <a href="/signup">Start one for free</a>.
-      </p>
+      {siteUrl && (
+        <p class="muted">
+          By continuing, you agree to the <a href={`${siteUrl}/terms`}>terms of service</a> and, for the organization you use it for, the{' '}
+          <a href={`${siteUrl}/dpa`}>data processing agreement</a>.
+        </p>
+      )}
     </Page>
   );
 }

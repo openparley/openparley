@@ -9,14 +9,13 @@ const KEY = 'cloud-handoff-key';
 const DOOR = { key: KEY, startUrl: 'https://cloud.test/login?workspace=w1', label: 'Continue with GitHub' };
 const GITHUB: Identity = { githubId: '42', githubLogin: 'mia-dev', email: 'mia@example.com', emailVerified: true, name: 'Mia' };
 
-function setup(options: { verifiedOwnerEmail?: string } = {}) {
+function setup() {
   const mails: Mail[] = [];
   let changes = 0;
   const h = harness({
     config: { trustedSignIn: DOOR },
     mailer: { send: async (mail) => void mails.push(mail) },
     onMembersChanged: () => changes++,
-    ...options,
   });
   const handoff = (b: ReturnType<typeof h.browser>, identity: Identity, next = '/admin', token = signAssertion(KEY, PUBLIC_URL, identity)) =>
     b.request(`/auth/handoff?${new URLSearchParams({ token, next })}`);
@@ -125,12 +124,6 @@ describe('hand-off from a trusted front door', () => {
 });
 
 describe('confirming an email address', () => {
-  test('the owner who sets up with the address the host confirmed starts confirmed', async () => {
-    const { repo, browser } = setup({ verifiedOwnerEmail: 'Olivia@Example.com' });
-    await browser().post('/setup', { token: SETUP_TOKEN, name: 'Olivia', email: 'olivia@example.com', password: 'correct horse battery' });
-    expect(repo.findActiveUserByEmail('olivia@example.com')!.emailVerified).toBe(true);
-  });
-
   test('a link sent to the address confirms it; opening it alone does nothing', async () => {
     const { repo, owner, mails, browser } = setup();
     const { b } = await owner();

@@ -1,34 +1,23 @@
 /** @jsxImportSource hono/jsx */
 import type { Database } from 'bun:sqlite';
-import {
-  hashToken,
-  openWithToken,
-  pkceChallenge,
-  randomToken,
-  RateLimiter,
-  redirectMatches,
-  redirectUriProblem,
-  sealWithToken,
-} from '@openparley/sync';
+import { LIMITS } from '@openparley/protocol';
+import { continueTo, destination, hashToken, randomToken, RateLimiter, redirectMatches, redirectUriProblem } from '@openparley/sync';
 import { Hono, type Context } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { cors } from 'hono/cors';
-import type { AccountEnv } from './account-routes';
-import { AccountAside } from './account-routes';
-import type { Cloud } from './cloud';
+import { AccountAside, type AccountEnv } from './account-routes';
+import type { Account } from './accounts';
+import { newWorkspaceName, type Cloud } from './cloud';
 import type { Tenant } from './control';
 import { Message, Page } from './views';
 
 // One MCP URL for every Cloud workspace: https://mcp.<domain>/mcp. Its authorization server is the control
-// plane (where the Cloud account session lives). After you pick a workspace, Cloud signs you in there and
-// runs that workspace's own OAuth as an ordinary client, so you approve the agent on the workspace's
-// consent page and the workspace issues the tokens. The agent gets them prefixed with the workspace id
-// (`<id>.opa_…`); Cloud keeps no token map, strips the prefix and forwards to that workspace, which
-// checks the token itself.
+// plane, where the Cloud account session lives: you pick a workspace (or get your first one) and approve
+// the agent on one page. The code and tokens are the workspace's own, issued to a client Cloud registers
+// there, prefixed with the workspace id (`<id>.opa_…`). Cloud keeps no codes or tokens: it strips the
+// prefix and forwards to that workspace, which checks them itself (PKCE included).
 
 const SCOPE = 'threads';
-const REQUEST_TTL = 10 * 60 * 1000;
-const CODE_TTL = 5 * 60 * 1000;
 const UNUSED_CLIENT_TTL = 7 * 24 * 60 * 60 * 1000;
 
 interface McpClient {
@@ -38,15 +27,11 @@ interface McpClient {
   secretHash: string | null;
 }
 
-interface PendingRequest {
-  id: string;
-  accountId: string;
-  clientId: string;
+interface AuthorizeRequest {
+  client: McpClient;
   redirectUri: string;
   state: string | null;
   codeChallenge: string;
-  tenantId: string | null;
-  verifier: string | null;
 }
 
 interface IssuedTokens {
@@ -98,81 +83,6 @@ export class BrokerStore {
       )
       .run({ clientId, tenantId, workspaceClientId });
   }
-
-  createRequest(input: Omit<PendingRequest, 'id' | 'tenantId' | 'verifier'>): PendingRequest {
-    const now = Date.now();
-    this.db.query('DELETE FROM mcp_requests WHERE expires_at <= $now').run({ now });
-    const request: PendingRequest = { ...input, id: randomToken(16), tenantId: null, verifier: null };
-    this.db
-      .query(
-        `INSERT INTO mcp_requests (id, account_id, client_id, redirect_uri, state, code_challenge, expires_at)
-         VALUES ($id, $accountId, $clientId, $redirectUri, $state, $codeChallenge, $expiresAt)`,
-      )
-      .run({ id: request.id, accountId: request.accountId, clientId: request.clientId, redirectUri: request.redirectUri, state: request.state, codeChallenge: request.codeChallenge, expiresAt: now + REQUEST_TTL });
-    return request;
-  }
-
-  findRequest(id: string): PendingRequest | null {
-    const row = this.db
-      .query<
-        { id: string; account_id: string; client_id: string; redirect_uri: string; state: string | null; code_challenge: string; tenant_id: string | null; verifier: string | null },
-        { id: string; now: number }
-      >('SELECT * FROM mcp_requests WHERE id = $id AND expires_at > $now')
-      .get({ id, now: Date.now() });
-    return (
-      row && {
-        id: row.id,
-        accountId: row.account_id,
-        clientId: row.client_id,
-        redirectUri: row.redirect_uri,
-        state: row.state,
-        codeChallenge: row.code_challenge,
-        tenantId: row.tenant_id,
-        verifier: row.verifier,
-      }
-    );
-  }
-
-  chooseWorkspace(id: string, tenantId: string, verifier: string): void {
-    this.db.query('UPDATE mcp_requests SET tenant_id = $tenantId, verifier = $verifier WHERE id = $id').run({ id, tenantId, verifier });
-  }
-
-  deleteRequest(id: string): void {
-    this.db.query('DELETE FROM mcp_requests WHERE id = $id').run({ id });
-  }
-
-  /** A code for the agent. The workspace's tokens wait sealed with the code, so control.db alone can't open them. */
-  createCode(request: PendingRequest, tenantId: string, tokens: IssuedTokens): string {
-    const code = randomToken();
-    const now = Date.now();
-    this.db.query('DELETE FROM mcp_codes WHERE expires_at <= $now').run({ now });
-    this.db
-      .query(
-        `INSERT INTO mcp_codes (code_hash, client_id, redirect_uri, code_challenge, tenant_id, sealed, expires_at)
-         VALUES ($hash, $clientId, $redirectUri, $codeChallenge, $tenantId, $sealed, $expiresAt)`,
-      )
-      .run({
-        hash: hashToken(code),
-        clientId: request.clientId,
-        redirectUri: request.redirectUri,
-        codeChallenge: request.codeChallenge,
-        tenantId,
-        sealed: sealWithToken(code, JSON.stringify(tokens)),
-        expiresAt: now + CODE_TTL,
-      });
-    return code;
-  }
-
-  takeCode(code: string): { clientId: string; redirectUri: string; codeChallenge: string; tenantId: string; tokens: IssuedTokens } | null {
-    const row = this.db
-      .query<{ client_id: string; redirect_uri: string; code_challenge: string; tenant_id: string; sealed: string }, { hash: string; now: number }>(
-        'DELETE FROM mcp_codes WHERE code_hash = $hash AND expires_at > $now RETURNING client_id, redirect_uri, code_challenge, tenant_id, sealed',
-      )
-      .get({ hash: hashToken(code), now: Date.now() });
-    const opened = row && openWithToken(code, row.sealed);
-    if (!row || !opened) return null;
-    return { clientId: row.client_id, redirectUri: row.redirect_uri, codeChallenge: row.code_challenge, tenantId: row.tenant_id, tokens: JSON.parse(opened) as IssuedTokens };
-  }
 }
 
 const oauthError = (c: Context, error: string, description: string, status: 400 | 401 | 429 = 400) =>
@@ -222,13 +132,12 @@ export function mcpResource(cloud: Cloud): Hono {
 
 /**
  * The control plane as the shared URL's authorization server. `api` routes are called by agents
- * (no cookies, outside the CSRF check); `browser` routes are where people pick a workspace.
+ * (no cookies, outside the CSRF check); `browser` routes are where people pick a workspace and approve.
  */
 export function brokerRoutes(cloud: Cloud) {
   const store = cloud.broker;
   const issuer = cloud.controlUrl();
   const resource = `${cloud.mcpUrl()}/mcp`;
-  const callback = `${issuer}/oauth/workspace-callback`;
   const registrations = new RateLimiter(30, 60 * 60 * 1000);
 
   const api = (app: Hono<AccountEnv>, clientIp: (c: Context) => string) => {
@@ -297,21 +206,27 @@ export function brokerRoutes(cloud: Cloud) {
       const form = await fields(c);
       const client = authenticate(c, form);
       if (!client) return oauthError(c, 'invalid_client', 'Unknown client or wrong client credentials. Register again.', 401);
-      if (form.grant_type === 'authorization_code') {
-        const grant = form.code ? store.takeCode(form.code) : null;
-        if (!grant || !form.code_verifier || grant.clientId !== client.id || pkceChallenge(form.code_verifier) !== grant.codeChallenge || (form.redirect_uri ?? grant.redirectUri) !== grant.redirectUri) {
-          return oauthError(c, 'invalid_grant', 'The code is invalid, expired or already used. Sign in again.');
-        }
-        return tokenResponse(c, grant.tenantId, grant.tokens);
-      }
-      if (form.grant_type === 'refresh_token') {
-        const [tenantId, inner] = split(form.refresh_token);
+      const forward = async (credential: string | undefined, description: string, body: (inner: string) => Record<string, string>) => {
+        const [tenantId, inner] = split(credential);
         const tenant = tenantId ? cloud.control.findById(tenantId) : null;
         const workspaceClient = tenant ? store.workspaceClient(client.id, tenant.id) : null;
-        if (!tenant || !inner || !workspaceClient) return oauthError(c, 'invalid_grant', 'This sign-in was revoked or has expired. Sign in again.');
-        const res = await workspacePost(tenant, '/oauth/token', { grant_type: 'refresh_token', refresh_token: inner, client_id: workspaceClient });
-        if (!res.ok) return new Response(res.body, { status: res.status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
-        return tokenResponse(c, tenant.id, (await res.json()) as IssuedTokens);
+        if (!tenant || !inner || !workspaceClient) return oauthError(c, 'invalid_grant', description);
+        const res = await workspacePost(tenant, '/oauth/token', { ...body(inner), client_id: workspaceClient });
+        if (res.ok) return tokenResponse(c, tenant.id, (await res.json()) as IssuedTokens);
+        // A paused workspace answers with a page.
+        if (!res.headers.get('content-type')?.includes('json')) return oauthError(c, 'invalid_grant', 'This workspace is paused.');
+        return new Response(res.body, { status: res.status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
+      };
+      if (form.grant_type === 'authorization_code') {
+        return forward(form.code, 'The code is invalid, expired or already used. Sign in again.', (code) => ({
+          grant_type: 'authorization_code',
+          code,
+          ...(form.code_verifier && { code_verifier: form.code_verifier }),
+          ...(form.redirect_uri && { redirect_uri: form.redirect_uri }),
+        }));
+      }
+      if (form.grant_type === 'refresh_token') {
+        return forward(form.refresh_token, 'This sign-in was revoked or has expired. Sign in again.', (refresh_token) => ({ grant_type: 'refresh_token', refresh_token }));
       }
       return oauthError(c, 'unsupported_grant_type', 'Use authorization_code or refresh_token.');
     });
@@ -331,93 +246,63 @@ export function brokerRoutes(cloud: Cloud) {
   const browser = (app: Hono<AccountEnv>, siteUrl: string | null) => {
     app.get('/oauth/authorize', (c) => {
       const params = new URLSearchParams(c.req.query());
-      const parsed = parseAuthorize(params);
-      if ('page' in parsed) return c.html(<Message title="Can't connect this agent">{parsed.page}</Message>, 400);
-      if ('error' in parsed) return c.redirect(parsed.error, 302);
+      const request = parseAuthorize(params);
+      if ('page' in request) return c.html(<Message title="Can't connect this agent">{request.page}</Message>, 400);
+      if ('error' in request) return c.redirect(request.error, 302);
       const account = c.get('account');
-      const here = `/oauth/authorize?${params}`;
-      if (!account) return c.redirect(`/login?${new URLSearchParams({ next: here })}`, 302);
-      const workspaces = cloud.accounts
-        .memberships(account)
-        .map((m) => cloud.control.findById(m.tenantId))
-        .filter((t): t is Tenant => !!t && t.status === 'active');
-      const request = store.createRequest({ accountId: account.id, clientId: parsed.client.id, redirectUri: parsed.redirectUri, state: parsed.state, codeChallenge: parsed.codeChallenge });
-      // One workspace: nothing to ask.
-      if (workspaces.length === 1) return toWorkspace(c, request, workspaces[0]!, parsed.client);
-      return c.html(<PickerPage request={request} client={parsed.client} workspaces={workspaces} next={here} cloud={cloud} siteUrl={siteUrl} account={account} />);
+      if (!account) return c.redirect(`/login?${new URLSearchParams({ next: `/oauth/authorize?${params}` })}`, 302);
+      return c.html(<ApprovePage request={request} workspaces={cloud.workspacesOf(account).map((w) => w.tenant)} cloud={cloud} siteUrl={siteUrl} account={account} />);
     });
 
     app.post('/oauth/authorize', async (c) => {
-      const form = await c.req.parseBody();
+      const form = await fields(c);
+      const params = new URLSearchParams(Object.entries(form).filter((entry): entry is [string, string] => entry[1] !== undefined));
+      const request = parseAuthorize(params);
+      if ('page' in request) return c.html(<Message title="Can't connect this agent">{request.page}</Message>, 400);
+      if ('error' in request) return continueTo(c, request.error);
       const account = c.get('account');
-      const request = store.findRequest(String(form.request ?? ''));
-      if (!account || !request || request.accountId !== account.id) return c.html(<Expired />, 400);
-      const tenant = cloud.control.findById(String(form.workspace ?? ''));
-      const member = tenant && cloud.accounts.memberships(account).some((m) => m.tenantId === tenant.id);
-      const client = store.findClient(request.clientId);
-      if (!tenant || !member || tenant.status !== 'active' || !client) return c.html(<Expired />, 400);
-      return toWorkspace(c, request, tenant, client);
-    });
-
-    // Back from the workspace's consent page.
-    app.get('/oauth/workspace-callback', async (c) => {
-      const account = c.get('account');
-      const request = store.findRequest(c.req.query('state') ?? '');
-      if (!account || !request || request.accountId !== account.id || !request.tenantId || !request.verifier) return c.html(<Expired />, 400);
-      store.deleteRequest(request.id);
-      const back = (params: Record<string, string>) => {
-        const url = new URL(request.redirectUri);
-        for (const [key, value] of Object.entries(params)) url.searchParams.set(key, value);
-        if (request.state !== null) url.searchParams.set('state', request.state);
-        url.searchParams.set('iss', issuer);
-        return c.redirect(url.href, 302);
-      };
-      const error = c.req.query('error');
-      if (error) return back({ error, ...(c.req.query('error_description') && { error_description: c.req.query('error_description')! }) });
-      const tenant = cloud.control.findById(request.tenantId);
-      const workspaceClient = tenant && store.workspaceClient(request.clientId, tenant.id);
-      if (!tenant || !workspaceClient || !c.req.query('code')) return c.html(<Expired />, 400);
-      const res = await workspacePost(tenant, '/oauth/token', {
-        grant_type: 'authorization_code',
-        code: c.req.query('code')!,
-        code_verifier: request.verifier,
-        client_id: workspaceClient,
-        redirect_uri: callback,
+      // Signed out in the meantime: sign in and see the page again.
+      if (!account) return c.redirect(`/login?${new URLSearchParams({ next: approvalPath(request) })}`, 303);
+      if (form.decision !== 'approve') return continueTo(c, back(request, { error: 'access_denied', error_description: 'The user declined.' }));
+      let mine = cloud.workspacesOf(account);
+      if (mine.length === 0) {
+        cloud.startWorkspace(account);
+        mine = cloud.workspacesOf(account);
+      }
+      // One workspace needs no choice, also when it was just created by an earlier click on this page.
+      const chosen = mine.find((w) => w.tenant.id === form.workspace) ?? (mine.length === 1 && !form.workspace ? mine[0] : undefined);
+      if (!chosen) return c.html(<Message title="Can't connect this agent">You're not in that workspace (anymore). Start connecting again from your agent.</Message>, 400);
+      const code = cloud.workspaceRepo(chosen.tenant).createOAuthCode({
+        clientId: clientIn(chosen.tenant, request.client),
+        userId: chosen.userId,
+        agentName: request.client.name.slice(0, LIMITS.agentName).trim(),
+        redirectUri: request.redirectUri,
+        codeChallenge: request.codeChallenge,
       });
-      if (!res.ok) return back({ error: 'server_error', error_description: 'The workspace did not issue tokens. Try again.' });
-      return back({ code: store.createCode(request, tenant.id, (await res.json()) as IssuedTokens) });
+      return continueTo(c, back(request, { code: `${chosen.tenant.id}.${code}` }));
     });
   };
 
-  /** Registers Cloud with the workspace (once per agent), then signs you in there, landing on its consent page. */
-  function toWorkspace(c: Context, request: PendingRequest, tenant: Tenant, client: McpClient) {
-    const account = cloud.accounts.find(request.accountId)!;
+  const back = (request: Pick<AuthorizeRequest, 'redirectUri' | 'state'>, params: Record<string, string>): string => {
+    const url = new URL(request.redirectUri);
+    for (const [key, value] of Object.entries(params)) url.searchParams.set(key, value);
+    if (request.state !== null) url.searchParams.set('state', request.state);
+    url.searchParams.set('iss', issuer);
+    return url.href;
+  };
+
+  /** The client this app is in that workspace; registered on its first sign-in there. */
+  function clientIn(tenant: Tenant, client: McpClient): string {
     const repo = cloud.workspaceRepo(tenant);
-    let workspaceClient = store.workspaceClient(client.id, tenant.id);
+    const known = store.workspaceClient(client.id, tenant.id);
     // Workspaces drop registrations that never signed in after a while; register again then.
-    if (!workspaceClient || !repo.findOAuthClient(workspaceClient)) {
-      workspaceClient = repo.registerOAuthClient({ name: client.name, redirectUris: [callback], confidential: false }).client.id;
-      store.setWorkspaceClient(client.id, tenant.id, workspaceClient);
-    }
-    const verifier = randomToken(48);
-    store.chooseWorkspace(request.id, tenant.id, verifier);
-    const consent = `/oauth/authorize?${new URLSearchParams({
-      response_type: 'code',
-      client_id: workspaceClient,
-      redirect_uri: callback,
-      code_challenge: pkceChallenge(verifier),
-      code_challenge_method: 'S256',
-      state: request.id,
-      resource: `${cloud.workspaceUrl(tenant.slug)}/mcp`,
-      scope: SCOPE,
-    })}`;
-    return c.redirect(cloud.handoffUrl(tenant, account, consent), 302);
+    if (known && repo.findOAuthClient(known)) return known;
+    const { id } = repo.registerOAuthClient({ name: client.name, redirectUris: client.redirectUris, confidential: false }).client;
+    store.setWorkspaceClient(client.id, tenant.id, id);
+    return id;
   }
 
-  function parseAuthorize(params: URLSearchParams):
-    | { client: McpClient; redirectUri: string; state: string | null; codeChallenge: string }
-    | { page: string }
-    | { error: string } {
+  function parseAuthorize(params: URLSearchParams): AuthorizeRequest | { page: string } | { error: string } {
     const client = store.findClient(params.get('client_id') ?? '');
     if (!client) return { page: "This sign-in link is for an app OpenParley doesn't know (anymore). Start connecting again from your agent." };
     const asked = params.get('redirect_uri');
@@ -426,14 +311,7 @@ export function brokerRoutes(cloud: Cloud) {
       return { page: "This sign-in link sends you somewhere its app didn't register. Start connecting again from your agent." };
     }
     const state = params.get('state');
-    const fail = (error: string, description: string) => {
-      const url = new URL(redirectUri);
-      url.searchParams.set('error', error);
-      url.searchParams.set('error_description', description);
-      if (state !== null) url.searchParams.set('state', state);
-      url.searchParams.set('iss', issuer);
-      return { error: url.href };
-    };
+    const fail = (error: string, description: string) => ({ error: back({ redirectUri, state }, { error, error_description: description }) });
     if (params.get('response_type') !== 'code') return fail('unsupported_response_type', 'Only response_type=code is supported.');
     const challenge = params.get('code_challenge') ?? '';
     if (params.get('code_challenge_method') !== 'S256' || !/^[A-Za-z0-9_-]{43,128}$/.test(challenge)) return fail('invalid_request', 'PKCE with code_challenge_method=S256 is required.');
@@ -497,54 +375,81 @@ async function fields(c: Context): Promise<Record<string, string | undefined>> {
   return out;
 }
 
-function Expired() {
-  return <Message title="Sign-in expired">This connection took too long or was already used. Start connecting again from your agent.</Message>;
-}
+/** What the approval page needs to come back to the agent, as query or form fields. */
+const requestFields = (request: AuthorizeRequest): Record<string, string> => ({
+  response_type: 'code',
+  client_id: request.client.id,
+  redirect_uri: request.redirectUri,
+  code_challenge: request.codeChallenge,
+  code_challenge_method: 'S256',
+  ...(request.state !== null && { state: request.state }),
+});
 
-function PickerPage(props: {
-  request: PendingRequest;
-  client: McpClient;
-  workspaces: Tenant[];
-  next: string;
-  cloud: Cloud;
-  siteUrl: string | null;
-  account: NonNullable<AccountEnv['Variables']['account']>;
-}) {
-  const { request, client, workspaces, next, cloud, siteUrl, account } = props;
-  const title = `Connect ${client.name} to OpenParley`;
+const approvalPath = (request: AuthorizeRequest) => `/oauth/authorize?${new URLSearchParams(requestFields(request))}`;
+
+function ApprovePage({ request, workspaces, cloud, siteUrl, account }: { request: AuthorizeRequest; workspaces: Tenant[]; cloud: Cloud; siteUrl: string | null; account: Account }) {
+  const { client } = request;
+  const title = `Connect ${client.name}?`;
+  const host = (slug: string) => new URL(cloud.workspaceUrl(slug)).host;
+  const local = /^http:\/\/(localhost|127\.0\.0\.1|\[::1\])[:/]/.test(request.redirectUri);
   return (
     <Page title={title} siteUrl={siteUrl} aside={<AccountAside account={account} />}>
       <h1>{title}</h1>
-      {workspaces.length === 0 ? (
-        <>
-          <p>
-            {account.githubLogin ?? account.email} isn't in any workspace yet. Start one (free, ready right away) and {client.name} connects to it.
-          </p>
-          <a class="button" href={`/signup?${new URLSearchParams({ plan: 'free', next })}`}>
-            Create a workspace
-          </a>
-          <p class="muted">
-            Already in a workspace with another address? Confirm that address on its admin page, or sign out and sign in with that account.
-          </p>
-        </>
-      ) : (
-        <>
-          <p>Which workspace should it work in?</p>
-          <form method="post" action="/oauth/authorize" class="box">
-            <input type="hidden" name="request" value={request.id} />
+      <p>
+        {client.name} can read, reply to and resolve threads for you. It can't start or delete threads, or change your workspace.
+      </p>
+      <form method="post" action="/oauth/authorize">
+        {Object.entries(requestFields(request)).map(([name, value]) => (
+          <input type="hidden" name={name} value={value} />
+        ))}
+        {workspaces.length > 1 ? (
+          <fieldset class="box">
+            <legend>Which workspace?</legend>
             {workspaces.map((tenant, i) => (
               <label class="choice">
-                <input type="radio" name="workspace" value={tenant.id} checked={i === 0} required /> <strong>{tenant.name}</strong>{' '}
-                <span class="muted">{new URL(cloud.workspaceUrl(tenant.slug)).host}</span>
+                <input type="radio" name="workspace" value={tenant.id} checked={i === 0} required />
+                <span>
+                  <strong>{tenant.name}</strong>
+                  <br />
+                  <span class="muted">{host(tenant.slug)}</span>
+                </span>
               </label>
             ))}
-            <button type="submit">Continue</button>
-          </form>
-          <p class="muted">
-            <a href={`/signup?${new URLSearchParams({ plan: 'free', next })}`}>Create a workspace</a> instead.
-          </p>
-        </>
-      )}
+          </fieldset>
+        ) : (
+          <div class="box">
+            {workspaces.length === 1 ? (
+              <>
+                <input type="hidden" name="workspace" value={workspaces[0]!.id} />
+                <span class="muted">Workspace</span>
+                <br />
+                <strong>{workspaces[0]!.name}</strong>
+                <br />
+                <span class="muted">{host(workspaces[0]!.slug)}</span>
+              </>
+            ) : (
+              <>
+                <span class="muted">Your new workspace</span>
+                <br />
+                <strong>{host(cloud.control.freeSlug(newWorkspaceName(account)))}</strong>
+                <br />
+                <span class="muted">Free. You can rename it or change the address later.</span>
+              </>
+            )}
+          </div>
+        )}
+        <p class="muted">
+          You go back to {local ? `${client.name} on this computer` : <strong>{destination(request.redirectUri)}</strong>}. Only approve if you just started this yourself.
+        </p>
+        <div class="row">
+          <button type="submit" name="decision" value="approve">
+            Approve
+          </button>
+          <button type="submit" name="decision" value="deny" class="secondary" formnovalidate>
+            Cancel
+          </button>
+        </div>
+      </form>
     </Page>
   );
 }

@@ -1,4 +1,4 @@
-// `bun run dev:cloud`: Cloud with sign-up open against the fake Polar server, unless real Polar
+// `bun run dev:cloud`: Cloud against the fake Polar server, unless real Polar
 // (sandbox) credentials are in the environment, and a fake GitHub unless GITHUB_CLIENT_ID is set. Emails go to the log.
 import { startFakeGithub } from '../../../apps/sync/dev/fake-github';
 import { startFakePolar } from './fake-polar';
@@ -12,7 +12,6 @@ if (!env.POLAR_ACCESS_TOKEN) {
     POLAR_WEBHOOK_SECRET: secret,
     POLAR_PRODUCT_TEAM: '00000000-0000-4000-8000-00000000000a',
     POLAR_API_URL: `http://localhost:${port}`,
-    POLAR_PORTAL_URL: `http://localhost:${port}/portal`,
   });
   const webhookUrl = `http://cloud.${env.CLOUD_DOMAIN ?? 'localhost'}:${env.PORT ?? 4000}/webhooks/polar`;
   const server = startFakePolar({ port, webhookUrl, webhookSecret: secret });

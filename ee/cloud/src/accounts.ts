@@ -144,24 +144,18 @@ export class AccountStore {
       for (const user of users) {
         insert.run({ tenantId, userId: user.id, email: user.emailVerified ? user.email.toLowerCase() : null, githubId: user.githubId, role: user.role });
       }
-      this.db.query('UPDATE tenants SET members_synced_at = $now WHERE id = $tenantId').run({ tenantId, now: Date.now() });
     })();
   }
 
-  /** The workspaces this account belongs to, oldest first. */
+  /** The workspaces this account belongs to, oldest first. If two members match, the one with its GitHub account (as a sign-in there would). */
   memberships(account: Account): Membership[] {
     return this.db
-      .query<{ tenant_id: string; user_id: string; role: string }, { email: string; githubId: string }>(
-        `SELECT m.tenant_id, m.user_id, m.role FROM memberships m JOIN tenants t ON t.id = m.tenant_id
+      .query<{ tenant_id: string; user_id: string; role: string; by_github: number }, { email: string; githubId: string }>(
+        `SELECT m.tenant_id, m.user_id, m.role, MAX(m.github_id IS NOT NULL AND m.github_id = $githubId) AS by_github FROM memberships m JOIN tenants t ON t.id = m.tenant_id
          WHERE m.email = $email OR (m.github_id IS NOT NULL AND m.github_id = $githubId)
          GROUP BY m.tenant_id ORDER BY t.created_at`,
       )
       .all({ email: account.email, githubId: account.githubId ?? '' })
       .map((row) => ({ tenantId: row.tenant_id, userId: row.user_id, role: row.role }));
-  }
-
-  /** Workspaces whose member list was never mirrored (from before accounts existed). */
-  unsyncedTenantIds(): string[] {
-    return this.db.query<{ id: string }, []>('SELECT id FROM tenants WHERE members_synced_at IS NULL').all().map((row) => row.id);
   }
 }

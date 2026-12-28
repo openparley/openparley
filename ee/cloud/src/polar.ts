@@ -67,9 +67,7 @@ export function signWebhook(secret: string, id: string, timestampS: number, body
 }
 
 export interface Checkout {
-  id: string;
   url: string;
-  expiresAt: number;
 }
 
 export class PolarClient {
@@ -94,12 +92,11 @@ export class PolarClient {
       ...(input.customerId ? { customer_id: input.customerId } : { customer_email: input.email }),
       success_url: input.successUrl,
       return_url: input.returnUrl,
-      // Polar copies checkout metadata onto the subscription, which is how the webhook finds the sign-up.
+      // Polar copies checkout metadata onto the subscription, which is how the webhook finds the workspace.
       metadata: input.metadata,
       ...(input.allowTrial === false && { allow_trial: false }),
     });
-    const checkout = (await res.json()) as { id: string; url: string; expires_at: string };
-    return { id: checkout.id, url: checkout.url, expiresAt: Date.parse(checkout.expires_at) };
+    return { url: ((await res.json()) as { url: string }).url };
   }
 
   /**

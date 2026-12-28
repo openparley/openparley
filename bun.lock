@@ -33,11 +33,9 @@
       "version": "0.1.0",
       "dependencies": {
         "@openparley/brand": "workspace:*",
+        "@openparley/protocol": "workspace:*",
         "@openparley/sync": "workspace:*",
         "hono": "^4.10.0",
-      },
-      "devDependencies": {
-        "@openparley/protocol": "workspace:*",
       },
     },
     "packages/brand": {

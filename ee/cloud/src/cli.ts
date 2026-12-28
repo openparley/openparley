@@ -5,10 +5,8 @@
 //   bun ee/cloud/src/cli.ts suspend acme | resume acme
 //   bun ee/cloud/src/cli.ts limits acme --members 25 [--projects none] [--threads none]
 //   bun ee/cloud/src/cli.ts owner acme olivia@acme.test   (makes them an owner and confirms their email, also next to an existing owner; they sign in with a Cloud account for that email)
-//   bun ee/cloud/src/cli.ts upgrade-link acme   (a free workspace's 24-hour upgrade link; send it only to the billing contact)
 import { parseArgs } from 'node:util';
 import { emailSchema } from '@openparley/sync';
-import { REQUESTED_RENEWAL_MS } from './billing';
 import { Cloud } from './cloud';
 import { loadCloudConfig } from './config';
 
@@ -31,16 +29,17 @@ const cloud = new Cloud(loadCloudConfig());
 try {
   switch (command) {
     case 'create': {
-      if (!slug || !name || !values.owner) throw new Error('Usage: create <slug> "<name>" --owner <email> [--members N] [--projects N] [--threads N]');
-      const tenant = cloud.provision({ slug, name, maxMembers: limit(values.members), maxProjects: limit(values.projects), maxThreads: limit(values.threads) }, { email: values.owner });
-      console.log(`Created ${slug}. ${values.owner} signs in at ${cloud.controlUrl()}/login with GitHub or an emailed link and opens it:\n  ${cloud.controlUrl()}/open/${tenant.id}`);
+      const owner = emailSchema.safeParse(values.owner).data;
+      if (!slug || !name || !owner) throw new Error('Usage: create <slug> "<name>" --owner <email> [--members N] [--projects N] [--threads N]');
+      const tenant = cloud.provision({ slug, name, maxMembers: limit(values.members), maxProjects: limit(values.projects), maxThreads: limit(values.threads) }, { email: owner });
+      console.log(`Created ${slug}. ${owner} signs in at ${cloud.controlUrl()}/login with GitHub or an emailed link and opens it:\n  ${cloud.controlUrl()}/open/${tenant.id}`);
       break;
     }
     case 'list':
       for (const t of cloud.control.list()) {
         const billing = t.plan ? `${t.plan} ${t.billingEmail}` : 'no billing';
         const since = t.suspendedAt ? ` since ${new Date(t.suspendedAt).toISOString().slice(0, 10)}` : '';
-        console.log(`${t.slug.padEnd(24)} ${t.dbFile.padEnd(30)} ${(t.status + since).padEnd(22)} members ${t.maxMembers ?? '∞'}  projects ${t.maxProjects ?? '∞'}  threads ${t.maxThreads ?? '∞'}  ${billing}  ${t.name}`);
+        console.log(`${t.slug.padEnd(24)} ${t.id.padEnd(26)} ${(t.status + since).padEnd(22)} members ${t.maxMembers ?? '∞'}  projects ${t.maxProjects ?? '∞'}  threads ${t.maxThreads ?? '∞'}  ${billing}  ${t.name}`);
       }
       break;
     case 'suspend':
@@ -64,16 +63,8 @@ try {
       console.log(`${email} ${change}. They sign in at ${cloud.controlUrl()}/login with GitHub or an emailed link.`);
       break;
     }
-    case 'upgrade-link': {
-      const tenant = slug ? cloud.control.find(slug) : null;
-      if (!tenant) throw new Error('Usage: upgrade-link <slug>');
-      if (tenant.plan !== 'free' || tenant.status !== 'active') throw new Error(`${slug} is ${tenant.status === 'active' ? `on ${tenant.plan ?? 'no'} plan` : 'paused'}; only active free workspaces can be upgraded.`);
-      console.log(`Billing contact: ${tenant.billingEmail ?? 'none'}`);
-      console.log(cloud.renewalUrl(tenant.slug, REQUESTED_RENEWAL_MS));
-      break;
-    }
     default:
-      throw new Error('Commands: create, list, suspend, resume, limits, owner, upgrade-link');
+      throw new Error('Commands: create, list, suspend, resume, limits, owner');
   }
 } catch (error) {
   console.error(error instanceof Error ? error.message : error);

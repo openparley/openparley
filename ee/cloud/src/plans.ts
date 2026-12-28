@@ -7,7 +7,8 @@ export interface Plan {
   name: string;
   /** Display only; the charged price is whatever the Polar product says. */
   price: string;
-  summary: string;
+  /** Its members, on the workspace's settings page. */
+  seats: string;
   maxMembers: number | null;
   maxProjects: number | null;
   maxThreads: number | null;
@@ -21,7 +22,7 @@ export const PLANS: Record<PlanId, Plan> = {
     id: 'free',
     name: 'Free',
     price: '$0',
-    summary: 'For you and one teammate, plus your agents. Unlimited threads and projects.',
+    seats: '2 members',
     // Two, not one: the first reviewer (a PM, a designer) shouldn't need a checkout. Team is for the whole team.
     maxMembers: 2,
     maxProjects: null,
@@ -30,18 +31,15 @@ export const PLANS: Record<PlanId, Plan> = {
   team: {
     id: 'team',
     name: 'Team',
-    price: '$19/month',
-    summary: `For your whole team: unlimited members, threads and projects. First ${TRIAL_DAYS} days free.`,
+    price: '$19 a month',
+    seats: 'unlimited members',
     maxMembers: null,
     maxProjects: null,
     maxThreads: null,
   },
 };
 
-export const PAID_PLANS: PaidPlanId[] = ['team'];
-
 export const isPlanId = (value: unknown): value is PlanId => typeof value === 'string' && Object.hasOwn(PLANS, value);
-export const isPaidPlanId = (value: unknown): value is PaidPlanId => isPlanId(value) && value !== 'free';
 
 /** The workspace limits a plan grants; always all of them, so a plan change also lifts limits. */
 export const planLimits = (plan: Plan) => ({ maxMembers: plan.maxMembers, maxProjects: plan.maxProjects, maxThreads: plan.maxThreads });

@@ -16,7 +16,7 @@ const res = await fetch(`${api}/v1/products/`, {
   headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', accept: 'application/json' },
   body: JSON.stringify({
     name: `OpenParley ${plan.name}`,
-    description: `Hosted OpenParley for your team. ${plan.summary}`,
+    description: `Hosted OpenParley for your team. Unlimited members, projects and threads.`,
     recurring_interval: 'month',
     trial_interval: 'day',
     trial_interval_count: TRIAL_DAYS,

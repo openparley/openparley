@@ -225,7 +225,17 @@ export function adminRoutes({ repo, config, mailer, notifier, external, canSignI
     return renderSettings(c, { agent: { name: name.data, token: `${config.mcpTokenPrefix ?? ''}${token}` } });
   });
 
-  // Admins can disconnect anyone's agent, as they can remove anyone.
+  // Admins can rename and disconnect anyone's agent, as they can remove anyone.
+  routes.post('/agents/:id', async (c) => {
+    const denied = requireUser(c);
+    if (denied) return denied;
+    const user = c.get('user')!;
+    const name = agentNameSchema.safeParse((await c.req.parseBody()).name);
+    if (!name.success) return renderWorkspace(c, { error: name.error.issues[0]!.message }, 400);
+    repo.renameAgentToken(c.req.param('id'), user.role === 'member' ? user.id : null, name.data);
+    return c.redirect('/admin?show=all', 303);
+  });
+
   routes.post('/agents/:id/revoke', (c) => {
     const denied = requireUser(c);
     if (denied) return denied;
@@ -758,6 +768,13 @@ function WorkspacePage(props: {
                   </span>
                 </td>
                 <td class="actions">
+                  <details>
+                    <summary aria-label={`Rename ${agent.name}`}>Rename</summary>
+                    <form method="post" action={`/admin/agents/${agent.id}`} class="row">
+                      <input name="name" value={agent.name} required maxlength={40} aria-label="Agent name" style="width:auto" />
+                      <button type="submit">Save</button>
+                    </form>
+                  </details>
                   <form method="post" action={`/admin/agents/${agent.id}/revoke`}>
                     <button type="submit" class="secondary" aria-label={`Disconnect ${agent.name}`}>
                       Disconnect

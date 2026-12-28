@@ -27,7 +27,7 @@ export interface WebOptions {
   repo: Repo;
   config: Config;
   /** Required to create the first account; printed to the server log on first boot. */
-  setupToken: string;
+  setupToken: string | null;
   clientIp: (c: Context) => string;
   /** OAuth consent for agents; mounted here so it runs with the session, CSRF check and CSP. */
   authorize?: Hono<Env>;
@@ -35,8 +35,6 @@ export interface WebOptions {
   mailer?: Mailer | null;
   /** For the notification settings; without it the page says notifications are off. */
   notifier?: Notifier;
-  /** An address whoever provisioned this server already confirmed; an owner who sets up with it starts confirmed. */
-  verifiedOwnerEmail?: string | null;
 }
 
 /** The "Continue with GitHub" button: this server's own GitHub app, or the trusted front door's sign-in. */
@@ -73,7 +71,7 @@ function withSignInCode(back: string, code: string): string {
   return url.href;
 }
 
-export function webRoutes({ repo, config, setupToken, clientIp, authorize, mailer = null, notifier, verifiedOwnerEmail = null }: WebOptions): Hono<Env> {
+export function webRoutes({ repo, config, setupToken, clientIp, authorize, mailer = null, notifier }: WebOptions): Hono<Env> {
   const web = new Hono<Env>();
   const limiter = new RateLimiter(10, 15 * 60 * 1000);
   const secure = config.publicUrl.startsWith('https://');
@@ -136,7 +134,7 @@ export function webRoutes({ repo, config, setupToken, clientIp, authorize, maile
     if (repo.hasUsers()) return c.redirect('/login');
     if (!passwords) return c.html(<Message title="Not set up yet">This workspace gets its owner from where it was created.</Message>, 404);
     const token = c.req.query('token') ?? '';
-    if (token !== setupToken) {
+    if (!setupToken || token !== setupToken) {
       return c.html(
         <Page title="Set up OpenParley">
           <h1>Set up OpenParley</h1>
@@ -152,12 +150,11 @@ export function webRoutes({ repo, config, setupToken, clientIp, authorize, maile
     if (repo.hasUsers()) return c.redirect('/login');
     if (!passwords) return c.notFound();
     const form = await c.req.parseBody();
-    if (form.token !== setupToken) return c.text('Invalid setup token.', 403);
+    if (!setupToken || form.token !== setupToken) return c.text('Invalid setup token.', 403);
     const values = { name: String(form.name ?? ''), email: String(form.email ?? '') };
     const account = await parseAccount(form);
     if ('error' in account) return c.html(<SetupPage privacyUrl={config.privacyUrl} token={setupToken} error={account.error} values={values} />, 400);
-    const confirmed = !!verifiedOwnerEmail && verifiedOwnerEmail.toLowerCase() === account.email.toLowerCase();
-    const user = repo.createUser({ ...account, role: 'owner', emailVerified: confirmed });
+    const user = repo.createUser({ ...account, role: 'owner' });
     repo.createFirstProject('Website');
     signIn(c, user);
     return c.redirect('/admin');

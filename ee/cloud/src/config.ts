@@ -5,8 +5,6 @@ export interface PolarConfig {
   apiUrl: string;
   accessToken: string;
   webhookSecret: string;
-  /** Polar's customer portal, where customers manage their subscription (Polar handles sign-in). */
-  portalUrl: string;
   /** Polar product id per plan. */
   products: Record<PaidPlanId, string>;
 }
@@ -21,7 +19,7 @@ export interface CloudConfig {
   scheme: 'http' | 'https';
   /** Port in public URLs, when it isn't the scheme's default (local development). */
   publicPort: number | null;
-  /** Holds control.db and tenants/<slug>.db. */
+  /** Holds control.db and tenants/<id>.db. */
   dataDir: string;
   overlayDir: string;
   /** Close a workspace's database after this long without requests. */
@@ -29,7 +27,7 @@ export interface CloudConfig {
   /** Upper bound on open workspaces; the least recently used is closed first. */
   maxOpen: number;
   trustProxy: boolean;
-  /** Null until Polar is configured: sign-up then says it isn't open yet. */
+  /** Null: there is only the Free plan. */
   polar: PolarConfig | null;
   /** Null: emails are written to the log instead (development). */
   mail: MailConfig | null;
@@ -52,13 +50,10 @@ function loadPolar(env: Record<string, string | undefined>): PolarConfig | null 
   }
   const sandbox = env.POLAR_SERVER === 'sandbox';
   if (env.POLAR_SERVER && !sandbox && env.POLAR_SERVER !== 'production') throw new Error(`Invalid POLAR_SERVER: ${env.POLAR_SERVER}`);
-  const portalUrl = env.POLAR_PORTAL_URL ?? (env.POLAR_ORG ? `https://${sandbox ? 'sandbox.' : ''}polar.sh/${env.POLAR_ORG}/portal` : null);
-  if (!portalUrl) throw new Error('Set POLAR_ORG (your Polar organization slug) so customers can reach the billing portal.');
   return {
     apiUrl: (env.POLAR_API_URL ?? (sandbox ? 'https://sandbox-api.polar.sh' : 'https://api.polar.sh')).replace(/\/+$/, ''),
     accessToken: env.POLAR_ACCESS_TOKEN!,
     webhookSecret: env.POLAR_WEBHOOK_SECRET!,
-    portalUrl,
     products: { team: env.POLAR_PRODUCT_TEAM! },
   };
 }

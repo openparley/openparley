@@ -78,17 +78,13 @@ async function workspace(cloud: Cloud, slug: string, email = 'olivia@acme.test')
 
 
 describe('Cloud accounts', () => {
-  test('GitHub sign-in lists the workspaces where your email is confirmed, and Open signs you in there', async () => {
+  test('GitHub sign-in goes straight into the workspace where your email is confirmed', async () => {
     const { cloud } = makeCloud();
     const { url } = await workspace(cloud, 'acme');
     const me = browser(cloud);
 
     // The owner's email comes from a Cloud account (or an operator), so it counts as confirmed from the start.
-    const home = await me.go(`${CONTROL}/auth/github`);
-    expect(home.url).toBe(`${CONTROL}/`);
-    expect(home.html).toContain('Acme');
-    const tenant = cloud.control.find('acme')!;
-    const opened = await me.go(`${CONTROL}/open/${tenant.id}`);
+    const opened = await me.go(`${CONTROL}/auth/github`);
     expect(opened.url).toBe(`${url}/admin`);
     expect(opened.html).toContain('Olivia · owner');
     // Matched by email, so GitHub is linked in the workspace too.
@@ -100,8 +96,8 @@ describe('Cloud accounts', () => {
     const { tenant, url } = await workspace(cloud, 'acme', 'someone@else.test');
     expect(cloud.makeOwner(tenant, 'olivia@acme.test')).toBeNull();
     const me = browser(cloud);
-    expect((await me.go(`${CONTROL}/auth/github`)).html).toContain('acme.parley.test · owner');
-    expect((await me.go(`${CONTROL}/open/${tenant.id}`)).url).toBe(`${url}/admin`);
+    expect((await me.go(`${CONTROL}/auth/github`)).url).toBe(`${url}/admin`);
+    expect((await me.go(`${CONTROL}/workspaces`)).html).toContain('acme.parley.test · owner');
     expect(cloud.workspaceRepo(tenant).findActiveUserByEmail('someone@else.test')!.role).toBe('owner');
   });
 
@@ -130,7 +126,7 @@ describe('Cloud accounts', () => {
     const { tenant } = await workspace(cloud, 'acme', 'someone@else.test');
     const me = browser(cloud);
     await me.go(`${CONTROL}/auth/github`);
-    expect((await me.go(`${CONTROL}/`)).html).not.toContain('Acme');
+    expect((await me.go(`${CONTROL}/workspaces`)).html).not.toContain('Acme');
     const res = await me.go(`${CONTROL}/open/${tenant.id}`);
     expect(res.res.status).toBe(403);
     expect(res.html).toContain('No account here');
@@ -149,7 +145,7 @@ describe('Cloud accounts', () => {
     expect(joined.url).toBe(`${url}/admin?welcome=1`);
     expect(joined.html).toContain('Welcome, Mia.');
     // Mia's GitHub account is linked there, so Cloud lists the workspace for her.
-    expect((await mia.go(`${CONTROL}/`)).html).toContain('acme.parley.test · member');
+    expect((await mia.go(`${CONTROL}/workspaces`)).html).toContain('acme.parley.test · member');
   });
 
   test('"Continue with GitHub" on a workspace without a matching account says so', async () => {
@@ -170,10 +166,10 @@ describe('Cloud accounts', () => {
     expect((await me.go(`${CONTROL}/login`)).html).not.toContain('Continue with GitHub');
     expect((await me.post(`${CONTROL}/login/email`, { email: 'Olivia@acme.test', next: '/' })).html).toContain('sent a sign-in link to olivia@acme.test');
     const link = /(https:\/\/cloud\.parley\.test\/login\/link\?token=\S+)/.exec(mails.at(-1)!.text)![1]!;
-    expect((await me.go(link)).html).toContain('Continue to your workspaces');
-    expect((await me.go(`${CONTROL}/`)).html).not.toContain('Your workspaces');
+    expect((await me.go(link)).html).toContain('One click and you&#39;re in');
+    expect((await me.go(`${CONTROL}/`)).url).toBe(`${CONTROL}/login`);
     const token = new URL(link).searchParams.get('token')!;
-    expect((await me.post(`${CONTROL}/login/link`, { token })).html).toContain('Acme');
+    expect((await me.post(`${CONTROL}/login/link`, { token })).url).toBe(`${url}/admin`);
     expect((await me.post(`${CONTROL}/login/link`, { token })).res.status).toBe(404);
   });
 
@@ -190,18 +186,6 @@ describe('Cloud accounts', () => {
     await owner.post(`${url}/admin/members/${miaUser}`, { action: 'remove', confirm: 'yes' });
     expect(cloud.accounts.memberships(account)).toHaveLength(0);
   });
-
-  test('workspaces from before accounts are mirrored once', async () => {
-    const { cloud } = makeCloud();
-    await workspace(cloud, 'acme');
-    cloud.control.db.exec('UPDATE tenants SET members_synced_at = NULL; DELETE FROM memberships');
-    expect(cloud.accounts.unsyncedTenantIds()).toHaveLength(1);
-    cloud.close();
-    const reopened = new Cloud(cloud['config'], {});
-    clouds.push(reopened);
-    reopened.syncAllMembers();
-    expect(reopened.accounts.unsyncedTenantIds()).toHaveLength(0);
-  });
 });
 
 describe('renaming a workspace', () => {
@@ -210,10 +194,11 @@ describe('renaming a workspace', () => {
     const { url, owner, tenant } = await workspace(cloud, 'acme');
     const me = browser(cloud);
     await me.go(`${CONTROL}/auth/github`);
-    expect((await me.go(`${CONTROL}/`)).html).toContain('Change address');
-    expect((await me.go(`${CONTROL}/rename/${tenant.id}`)).html).toContain('acme.parley.test</strong> keeps working');
-    const saved = await me.post(`${CONTROL}/rename/${tenant.id}`, { slug: 'acme-inc' });
-    expect(saved.html).toContain('acme-inc.parley.test · owner');
+    const address = `${CONTROL}/workspaces/${tenant.id}/address`;
+    expect((await me.go(address)).html).toContain('acme.parley.test keeps working');
+    const saved = await me.post(address, { name: 'Acme Inc.', slug: 'acme-inc' });
+    expect(saved.url).toBe('https://acme-inc.parley.test/admin/settings');
+    expect(saved.html).toContain('Acme Inc. · acme-inc.parley.test');
     expect(cloud.control.findById(tenant.id)!.slug).toBe('acme-inc');
 
     // Old address: health and API answer, the admin page redirects, sign-in works there (the popup needs that).
@@ -233,8 +218,8 @@ describe('renaming a workspace', () => {
 
     // Nobody else can take the old address; the owner can take it back.
     expect(() => cloud.provision({ slug: 'acme', name: 'Squatter' }, { email: 'owner@example.com' })).toThrow('already exists');
-    expect(cloud.control.slugAvailable('acme', null)).toBe(false);
-    expect((await me.post(`${CONTROL}/rename/${tenant.id}`, { slug: 'acme' })).res.status).toBe(200);
+    expect(cloud.control.freeSlug('acme')).toBe('acme-2');
+    expect((await me.post(address, { name: 'Acme', slug: 'acme' })).res.status).toBe(200);
     expect(cloud.control.findById(tenant.id)!.slug).toBe('acme');
     expect(cloud.control.aliasOf('acme-inc')!.id).toBe(tenant.id);
   });
@@ -245,15 +230,15 @@ describe('renaming a workspace', () => {
     await workspace(cloud, 'globex', 'someone@else.test');
     const me = browser(cloud);
     await me.go(`${CONTROL}/auth/github`);
-    const taken = await me.post(`${CONTROL}/rename/${tenant.id}`, { slug: 'globex' });
+    const taken = await me.post(`${CONTROL}/workspaces/${tenant.id}/address`, { name: 'Acme', slug: 'globex' });
     expect(taken.res.status).toBe(400);
     expect(taken.html).toContain('globex is already taken');
-    expect((await me.post(`${CONTROL}/rename/${tenant.id}`, { slug: 'mcp' })).html).toContain('reserved');
+    expect((await me.post(`${CONTROL}/workspaces/${tenant.id}/address`, { name: 'Acme', slug: 'mcp' })).html).toContain('reserved');
 
     const invited = await owner.post(`${url}/admin/invites`, { role: 'admin' });
     const inviteUrl = /(https:\/\/acme\.parley\.test\/invite\/[\w-]+)/.exec(invited.html)![1]!;
     const mia = browser(cloud, 'mia-dev');
     await mia.go(`${CONTROL}/auth/github?${new URLSearchParams({ workspace: tenant.id, next: new URL(inviteUrl).pathname })}`);
-    expect((await mia.go(`${CONTROL}/rename/${tenant.id}`)).res.status).toBe(403);
+    expect((await mia.go(`${CONTROL}/workspaces/${tenant.id}/address`)).res.status).toBe(403);
   });
 });

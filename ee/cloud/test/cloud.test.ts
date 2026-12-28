@@ -55,7 +55,7 @@ async function siteToken(cloud: Cloud, b: ReturnType<typeof browser>, slug: stri
   return ((await res.json()) as { token: string }).token;
 }
 
-/** Provisions a workspace, creates its owner through the setup link, a project, and an API token. */
+/** Provisions a workspace, signs its owner in, and sets up a project and an API token. */
 async function workspace(cloud: Cloud, slug: string, limits: { maxMembers?: number; maxProjects?: number; maxThreads?: number } = {}) {
   const tenant = cloud.provision({ slug, name: slug.toUpperCase(), ...limits }, { email: 'owner@example.com', name: `${slug} owner` });
   const b = browser(cloud, slug);
@@ -64,7 +64,8 @@ async function workspace(cloud: Cloud, slug: string, limits: { maxMembers?: numb
   expect((await b.request(handoff.pathname + handoff.search)).status).toBe(302);
   // The owner starts with a project; it becomes the shop.
   const project = /openparley\.js\?project=([\w-]+)/.exec(await (await b.request('/admin')).text())![1]!;
-  await b.post(`/admin/projects/${project}`, { name: 'Shop', origins: SITE });
+  await b.post(`/admin/projects/${project}`, { name: 'Shop' });
+  await b.post('/admin/sites', { project, origin: SITE });
   const token = await siteToken(cloud, b, slug, project);
   const api = (method: string, path: string, body?: unknown, host = slug) =>
     cloud.fetch(
@@ -136,8 +137,7 @@ describe('isolation', () => {
     // Named by the workspace's id, which a rename doesn't change.
     for (const slug of ['acme', 'globex']) {
       const tenant = cloud.control.find(slug)!;
-      expect(tenant.dbFile).toBe(`${tenant.id}.db`);
-      expect(existsSync(join(config.dataDir, 'tenants', tenant.dbFile))).toBe(true);
+      expect(existsSync(join(config.dataDir, 'tenants', `${tenant.id}.db`))).toBe(true);
     }
 
     const created = await acme.api('POST', '/threads', { project: acme.project, page: '/', anchor, body: 'Acme only' });
@@ -145,7 +145,7 @@ describe('isolation', () => {
     const { thread } = (await created.json()) as { thread: Thread };
 
     // Globex can't see Acme's project or thread, even when it knows the ids.
-    expect((await globex.api('GET', `/threads?project=${acme.project}&page=/`)).status).toBe(404);
+    expect((await globex.api('GET', `/threads?project=${acme.project}&page=/&environment=production`)).status).toBe(404);
     expect((await globex.api('GET', `/threads/${thread.id}`)).status).toBe(404);
     // An Acme token means nothing on Globex's host, and vice versa.
     expect((await acme.api('GET', '/me', undefined, 'globex')).status).toBe(401);
@@ -208,13 +208,13 @@ describe('lifecycle', () => {
     // Changed by another process (the CLI) through its own handle on control.db.
     const operator = new ControlStore(config.dataDir);
     operator.update('acme', { status: 'suspended' });
-    const blocked = await acme.api('GET', `/threads?project=${acme.project}&page=/`);
+    const blocked = await acme.api('GET', `/threads?project=${acme.project}&page=/&environment=production`);
     expect(blocked.status).toBe(402);
     expect(cloud.stats().open).toBe(0);
 
     operator.update('acme', { status: 'active' });
     operator.close();
-    const back = (await (await acme.api('GET', `/threads?project=${acme.project}&page=/`)).json()) as { threads: Thread[] };
+    const back = (await (await acme.api('GET', `/threads?project=${acme.project}&page=/&environment=production`)).json()) as { threads: Thread[] };
     expect(back.threads.map((t) => t.comments[0]!.body)).toEqual(['Kept']);
   });
 
@@ -257,27 +257,13 @@ describe('lifecycle', () => {
     expect(cloud.stats().open).toBe(2);
   });
 
-  test('sign-ups that never became a workspace are deleted 30 days after they expire', () => {
-    const { config } = makeCloud();
-    const control = new ControlStore(config.dataDir);
-    const day = 24 * 60 * 60 * 1000;
-    const signup = (slug: string, expiresAt: number) =>
-      control.createSignup({ slug, name: slug, email: `${slug}@example.com`, plan: 'free', browserHash: 'x', expiresAt });
-    const old = signup('old', Date.now() - 31 * day);
-    const recent = signup('recent', Date.now() - 29 * day);
-    signup('next', Date.now() + day);
-    expect(control.findSignup(old.id)).toBeNull();
-    expect(control.findSignup(recent.id)).not.toBeNull();
-    control.close();
-  });
-
   test('limits come from the control plane and apply live', async () => {
     const { cloud } = makeCloud();
     const acme = await workspace(cloud, 'acme', { maxProjects: 1 });
-    const second = await acme.b.post('/admin/projects', { name: 'Second', origins: SITE });
+    const second = await acme.b.post('/admin/projects', { name: 'Second' });
     expect(second.status).toBe(400);
     cloud.control.update('acme', { maxProjects: 2 });
-    expect((await acme.b.post('/admin/projects', { name: 'Second', origins: SITE })).status).toBe(302);
+    expect((await acme.b.post('/admin/projects', { name: 'Second' })).status).toBe(303);
   });
 
   test('the thread limit applies live and lifting it takes effect immediately', async () => {

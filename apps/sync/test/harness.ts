@@ -20,13 +20,12 @@ export function harness(
     mailer?: Mailer | null;
     now?: () => number;
     config?: Partial<Config>;
-    verifiedOwnerEmail?: string;
     onMembersChanged?: () => void;
   } = {},
 ) {
-  const { env, mailer = null, now, config: configOverrides, verifiedOwnerEmail, onMembersChanged, ...rest } = overrides;
+  const { env, mailer = null, now, config: configOverrides, onMembersChanged, ...rest } = overrides;
   const config = { ...loadConfig({ PUBLIC_URL, ...env }), overlayDir: '/nonexistent', ...rest, ...configOverrides };
-  const { app, repo, notifier } = createApp({ db: openDatabase(':memory:'), config, setupToken: SETUP_TOKEN, mailer, now, verifiedOwnerEmail, onMembersChanged });
+  const { app, repo, notifier } = createApp({ db: openDatabase(':memory:'), config, setupToken: SETUP_TOKEN, mailer, now, onMembersChanged });
 
   /** A browser-like client that keeps its cookie and sends same-origin form posts. */
   function browser() {

@@ -186,6 +186,10 @@ describe('agent tokens', () => {
 
     const max = repo.listActiveUsers().find((u) => u.email === 'max@example.com')!;
     const owner = repo.listActiveUsers().find((u) => u.role === 'owner')!;
+    await member.b.post(`/admin/agents/${repo.listAgentTokens(owner.id)[0]!.id}`, { name: 'Mine now' });
+    expect(repo.listAgentTokens(owner.id)[0]!.name).toBe('Claude Code');
+    await b.post(`/admin/agents/${repo.listAgentTokens(max.id)[0]!.id}`, { name: "Max's Cursor" });
+    expect(repo.listAgentTokens(max.id)[0]!.name).toBe("Max's Cursor");
     await member.b.post(`/admin/agents/${repo.listAgentTokens(owner.id)[0]!.id}/revoke`, {});
     expect(repo.listAgentTokens(owner.id)).toHaveLength(1);
     await b.post(`/admin/agents/${repo.listAgentTokens(max.id)[0]!.id}/revoke`, {});

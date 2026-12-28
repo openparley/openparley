@@ -246,7 +246,7 @@ function redirectWithParams(request: Pick<AuthorizeRequest, 'redirectUri' | 'sta
  * page's `form-action 'self'` CSP to redirects after a form post, which would block a 302 to
  * localhost or an app's own URL scheme.
  */
-function continueTo(c: Context<WebEnv>, url: string) {
+export function continueTo(c: Context<any>, url: string) {
   return c.html(
     <html lang="en">
       <head>
@@ -265,7 +265,7 @@ function continueTo(c: Context<WebEnv>, url: string) {
 }
 
 /** Where the browser goes after approving, in words a person can check against what they just did. */
-function destination(uri: string): string {
+export function destination(uri: string): string {
   const url = new URL(uri);
   if (url.protocol === 'http:' || url.protocol === 'https:') {
     return isLoopback(url.hostname) ? `an app on this computer (${url.host})` : url.host;

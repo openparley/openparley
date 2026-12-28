@@ -8,12 +8,13 @@ import { ControlStore, type NewTenant, type Tenant } from './control';
 import { urlFor, type CloudConfig } from './config';
 import { logMailer, resendMailer, type Mailer } from './mailer';
 import { BrokerStore, mcpResource } from './mcp-broker';
+import { isPlanId, planLimits, PLANS } from './plans';
 import { PolarClient } from './polar';
 
 interface Open {
   instance: Instance;
-  /** Limits the instance was opened with; a change in control.db reopens it. */
-  limitsKey: string;
+  /** The settings the instance was opened with; a change in control.db reopens it. */
+  settingsKey: string;
   lastUsed: number;
 }
 
@@ -31,14 +32,14 @@ export interface CloudDeps {
 /** Bun's server, passed along so Sync can read the client IP for rate limiting. */
 type Server = { requestIP(request: Request): { address: string; family: string; port: number } | null };
 
+/** Who owns a new workspace: a Cloud account, or an email an operator vouches for. */
+export type Owner = Pick<Account, 'email'> & Partial<Pick<Account, 'name' | 'githubId' | 'githubLogin'>>;
+
 /**
  * OpenParley Cloud: one process serving many workspaces. Each workspace is an unmodified
  * OpenParley Sync instance with its own SQLite file, picked by hostname. Nothing here touches
  * threads, users or projects; that all stays inside Sync.
  */
-/** Who owns a new workspace: a Cloud account, or an email an operator vouches for. */
-export type Owner = Pick<Account, 'email'> & Partial<Pick<Account, 'name' | 'githubId' | 'githubLogin'>>;
-
 export class Cloud {
   readonly control: ControlStore;
   readonly accounts: AccountStore;
@@ -59,9 +60,8 @@ export class Cloud {
     this.accounts = new AccountStore(this.control.db);
     this.broker = new BrokerStore(this.control.db);
     this.mailer = deps.mailer ?? (config.mail ? resendMailer(config.mail) : logMailer);
-    this.billing = new Billing(this, config, this.mailer);
-    const polar = config.polar ? new PolarClient(config.polar, deps.fetch) : null;
-    this.controlApp = controlPlane({ cloud: this, config, polar });
+    this.billing = new Billing(this, config, this.mailer, config.polar ? new PolarClient(config.polar, deps.fetch) : null);
+    this.controlApp = controlPlane({ cloud: this, config });
     this.mcpApp = mcpResource(this);
     this.sweeper = setInterval(() => this.closeIdle(), Math.min(60_000, config.idleMs));
   }
@@ -83,7 +83,7 @@ export class Cloud {
       this.evict(tenant.id);
       // Only an operator pauses a workspace (billing drops it to Free instead). People get the control
       // plane's page; the overlay's script and API calls on customers' sites get a plain 402.
-      if (isNavigation(request)) return Response.redirect(`${this.controlUrl()}/workspaces/${tenant.slug}`, 302);
+      if (isNavigation(request)) return Response.redirect(`${this.controlUrl()}/workspaces/${tenant.id}`, 302);
       return page(402, 'Workspace paused', `The ${tenant.name} workspace is paused. Its data is kept.`);
     }
     if (renamed) {
@@ -96,14 +96,6 @@ export class Cloud {
     return this.instanceFor(tenant).app.fetch(request, server);
   };
 
-  /** Moves a workspace to a new address; the old one keeps working as an alias. */
-  rename(tenant: Tenant, slug: string): Tenant {
-    const renamed = this.control.rename(tenant.id, slug);
-    // Its server knows its own URL (links, CSRF, OAuth issuer): reopen it with the new one.
-    this.evict(tenant.id);
-    return renamed;
-  }
-
   /** Creates the workspace, its database and its owner, who signs in with a Cloud account (GitHub or that email). */
   provision(input: NewTenant, owner: Owner): Tenant {
     const tenant = this.control.create(input);
@@ -111,28 +103,26 @@ export class Cloud {
     return tenant;
   }
 
-  /** Opens a workspace's database (creating it on first use). */
-  open(slug: string): void {
-    const tenant = this.control.find(slug);
-    if (tenant) this.instanceFor(tenant);
+  /** A free workspace for someone who just signed in, named after them until they rename it. */
+  startWorkspace(account: Account): Tenant {
+    const name = newWorkspaceName(account);
+    const tenant = this.provision({ slug: this.control.freeSlug(name), name, plan: 'free', ...planLimits(PLANS.free), billingEmail: account.email }, account);
+    void this.billing.linkCustomer(tenant);
+    return tenant;
   }
 
-  /** Whether the workspace has its owner yet. */
-  hasOwner(slug: string): boolean {
-    const tenant = this.control.find(slug);
-    return !!tenant && this.instanceFor(tenant).repo.hasUsers();
+  /** The active workspaces an account belongs to, with who it is there. */
+  workspacesOf(account: Account): Array<{ tenant: Tenant; userId: string; role: string }> {
+    return this.accounts.memberships(account).flatMap((m) => {
+      const tenant = this.control.findById(m.tenantId);
+      return tenant?.status === 'active' ? [{ tenant, userId: m.userId, role: m.role }] : [];
+    });
   }
 
   /** Active members of the workspace: what a member limit counts. */
   membersUsed(slug: string): number {
     const tenant = this.control.find(slug);
     return tenant ? this.instanceFor(tenant).repo.listActiveUsers().length : 0;
-  }
-
-  /** Threads ever created in the workspace: what a thread limit counts. */
-  threadsUsed(slug: string): number {
-    const tenant = this.control.find(slug);
-    return tenant ? this.instanceFor(tenant).repo.threadsCreated() : 0;
   }
 
   workspaceUrl(slug: string): string {
@@ -156,11 +146,6 @@ export class Cloud {
   /** Sends an email the way workspaces send theirs (Resend, or the log in development). */
   mail(mail: Parameters<Mailer['send']>[0]): Promise<void> {
     return this.mailer.send(mail);
-  }
-
-  /** A link for the billing contact to upgrade a free workspace. Send it only to the billing email. */
-  renewalUrl(slug: string, ttlMs: number): string {
-    return `${this.controlUrl()}/renew?token=${this.control.createRenewal(slug, ttlMs)}`;
   }
 
   /**
@@ -208,14 +193,6 @@ export class Cloud {
     return this.instanceFor(tenant).repo.makeOwner(email);
   }
 
-  /** Mirrors member lists of workspaces that were never mirrored (once, after an upgrade). Opens them one by one. */
-  syncAllMembers(): void {
-    for (const id of this.accounts.unsyncedTenantIds()) {
-      const tenant = this.control.findById(id);
-      if (tenant && tenant.status === 'active') this.instanceFor(tenant);
-    }
-  }
-
   stats(): CloudStats {
     return { workspaces: this.control.list().length, open: this.live.size };
   }
@@ -234,9 +211,9 @@ export class Cloud {
   }
 
   private instanceFor(tenant: Tenant): Instance {
-    const limitsKey = `${tenant.maxMembers}/${tenant.maxProjects}/${tenant.maxThreads}`;
+    const settingsKey = JSON.stringify([tenant.slug, tenant.name, tenant.plan, tenant.maxMembers, tenant.maxProjects, tenant.maxThreads]);
     const cached = this.live.get(tenant.id);
-    if (cached && cached.limitsKey === limitsKey) {
+    if (cached && cached.settingsKey === settingsKey) {
       cached.lastUsed = Date.now();
       // Map order doubles as recency order for eviction.
       this.live.delete(tenant.id);
@@ -248,18 +225,18 @@ export class Cloud {
 
     const github = this.config.github ?? null;
     const instance: Instance = openInstance({
-      setupToken: tenant.setupToken,
       mailer: this.mailer,
-      verifiedOwnerEmail: tenant.verifiedOwnerEmail,
       onMembersChanged: () => this.accounts.syncMembers(tenant.id, instance.repo.listActiveUsers()),
       config: {
+        name: tenant.name,
+        hostSettings: this.hostSettings(tenant),
         port: this.config.port,
-        databasePath: join(this.config.dataDir, 'tenants', tenant.dbFile),
+        databasePath: join(this.config.dataDir, 'tenants', `${tenant.id}.db`),
         publicUrl: this.workspaceUrl(tenant.slug),
         overlayDir: this.config.overlayDir,
         trustProxy: this.config.trustProxy,
         limits: { members: tenant.maxMembers, projects: tenant.maxProjects, threads: tenant.maxThreads },
-        limitsUrl: `${this.controlUrl()}/workspaces/${tenant.slug}`,
+        limitsUrl: this.billing.planUrl(tenant),
         privacyUrl: this.config.siteUrl ? `${this.config.siteUrl}/privacy` : null,
         mail: this.config.mail,
         notifyQuietMs: this.config.notifyQuietMs,
@@ -277,8 +254,19 @@ export class Cloud {
       },
     });
     this.accounts.syncMembers(tenant.id, instance.repo.listActiveUsers());
-    this.live.set(tenant.id, { instance, limitsKey, lastUsed: Date.now() });
+    this.live.set(tenant.id, { instance, settingsKey, lastUsed: Date.now() });
     return instance;
+  }
+
+  /** What Cloud manages for a workspace, as rows on its settings page. */
+  private hostSettings(tenant: Tenant) {
+    const url = this.billing.planUrl(tenant);
+    return [
+      { label: 'Name and address', detail: `${tenant.name} · ${tenant.slug}.${this.config.domain}`, action: 'Change', url: `${url}/address` },
+      ...(isPlanId(tenant.plan)
+        ? [{ label: 'Plan', detail: `${PLANS[tenant.plan].name}: ${PLANS[tenant.plan].seats}`, action: tenant.plan === 'free' ? `See Team, ${PLANS.team.price}` : 'Manage', url }]
+        : []),
+    ];
   }
 
   /** Keyed by workspace id, so a rename never leaves a second instance open on the same file. */
@@ -289,6 +277,9 @@ export class Cloud {
     entry.instance.close();
   }
 }
+
+/** GitHub login or the part of the email before the @. */
+export const newWorkspaceName = (account: Account): string => account.githubLogin ?? account.email.split('@')[0]!;
 
 /**
  * A request to an old address, as the workspace sees it: forms posted from the old address pass its

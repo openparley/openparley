@@ -1,11 +1,9 @@
 import { Database } from 'bun:sqlite';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { hashToken, randomToken } from '@openparley/sync';
+import { randomToken } from '@openparley/sync';
 
 export type TenantStatus = 'active' | 'suspended';
-
-const ABANDONED_SIGNUP_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 
 export interface Tenant {
   /** Never changes. Everything that must survive a rename (database file, agent tokens, memberships) uses it. */
@@ -14,38 +12,16 @@ export interface Tenant {
   slug: string;
   name: string;
   status: TenantStatus;
-  /** One-time owner setup token; useless once the workspace has an owner. */
-  setupToken: string;
   maxMembers: number | null;
   maxProjects: number | null;
   maxThreads: number | null;
   createdAt: number;
-  /** Null for workspaces created by an operator (CLI) rather than through sign-up. */
+  /** Null for workspaces created by an operator (CLI). */
   plan: string | null;
   billingEmail: string | null;
   polarCustomerId: string | null;
   polarSubscriptionId: string | null;
   suspendedAt: number | null;
-  /** File name under `tenants/`: the slug for workspaces from before ids, the id since. */
-  dbFile: string;
-  /** An address confirmed at sign-up; an owner who sets up with it starts with a confirmed email. */
-  verifiedOwnerEmail: string | null;
-}
-
-/** A sign-up between the form and the paid subscription. Reserves the slug while checkout is open. */
-export interface Signup {
-  id: string;
-  slug: string;
-  name: string;
-  email: string;
-  plan: string;
-  /** sha-256 of the cookie in the browser that signed up; only that browser sees the setup link. */
-  browserHash: string;
-  createdAt: number;
-  expiresAt: number;
-  tenantSlug: string | null;
-  /** Signed up while signed in to a Cloud account: that account becomes the owner, no setup link needed. */
-  accountId: string | null;
 }
 
 /** The newest state we've seen of a Polar subscription, so late-arriving older events are ignored. */
@@ -83,38 +59,28 @@ export function slugProblem(slug: string): string | null {
 }
 
 // Append-only: never edit a migration that has shipped. `PRAGMA user_version` tracks progress.
-// v1 is the schema from before migrations existed (IF NOT EXISTS keeps those databases valid).
 const MIGRATIONS = [
   `
-  CREATE TABLE IF NOT EXISTS tenants (
-    slug TEXT PRIMARY KEY,
+  CREATE TABLE tenants (
+    id TEXT PRIMARY KEY,
+    slug TEXT NOT NULL UNIQUE,
     name TEXT NOT NULL,
     status TEXT NOT NULL CHECK (status IN ('active', 'suspended')),
-    setup_token TEXT NOT NULL,
     max_members INTEGER,
     max_projects INTEGER,
+    max_threads INTEGER,
+    created_at INTEGER NOT NULL,
+    plan TEXT,
+    billing_email TEXT,
+    polar_customer_id TEXT,
+    polar_subscription_id TEXT UNIQUE,
+    suspended_at INTEGER
+  );
+  CREATE TABLE tenant_aliases (
+    slug TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL REFERENCES tenants(id),
     created_at INTEGER NOT NULL
   );
-  `,
-  `
-  ALTER TABLE tenants ADD COLUMN plan TEXT;
-  ALTER TABLE tenants ADD COLUMN billing_email TEXT;
-  ALTER TABLE tenants ADD COLUMN polar_customer_id TEXT;
-  ALTER TABLE tenants ADD COLUMN polar_subscription_id TEXT;
-  ALTER TABLE tenants ADD COLUMN suspended_at INTEGER;
-  CREATE UNIQUE INDEX tenants_subscription ON tenants(polar_subscription_id) WHERE polar_subscription_id IS NOT NULL;
-  CREATE TABLE signups (
-    id TEXT PRIMARY KEY,
-    slug TEXT NOT NULL,
-    name TEXT NOT NULL,
-    email TEXT NOT NULL,
-    plan TEXT NOT NULL,
-    browser_hash TEXT NOT NULL,
-    created_at INTEGER NOT NULL,
-    expires_at INTEGER NOT NULL,
-    tenant_slug TEXT REFERENCES tenants(slug)
-  );
-  CREATE INDEX signups_slug ON signups(slug, expires_at);
   CREATE TABLE subscriptions (
     id TEXT PRIMARY KEY,
     status TEXT NOT NULL,
@@ -127,25 +93,6 @@ const MIGRATIONS = [
     received_at INTEGER NOT NULL,
     payload TEXT NOT NULL
   );
-  `,
-  `
-  CREATE TABLE renewals (
-    token_hash TEXT PRIMARY KEY,
-    slug TEXT NOT NULL REFERENCES tenants(slug),
-    created_at INTEGER NOT NULL,
-    expires_at INTEGER NOT NULL
-  );
-  `,
-  `
-  ALTER TABLE tenants ADD COLUMN max_threads INTEGER;
-  `,
-  `
-  ALTER TABLE tenants ADD COLUMN id TEXT;
-  ALTER TABLE tenants ADD COLUMN db_file TEXT;
-  UPDATE tenants SET id = lower(hex(randomblob(12))), db_file = slug || '.db';
-  CREATE UNIQUE INDEX tenants_id ON tenants(id);
-  `,
-  `
   CREATE TABLE accounts (
     id TEXT PRIMARY KEY,
     email TEXT NOT NULL UNIQUE COLLATE NOCASE,
@@ -167,7 +114,7 @@ const MIGRATIONS = [
     expires_at INTEGER NOT NULL
   );
   CREATE TABLE memberships (
-    tenant_id TEXT NOT NULL,
+    tenant_id TEXT NOT NULL REFERENCES tenants(id),
     user_id TEXT NOT NULL,
     email TEXT COLLATE NOCASE,
     github_id TEXT,
@@ -180,14 +127,6 @@ const MIGRATIONS = [
     name TEXT PRIMARY KEY,
     value TEXT NOT NULL
   );
-  ALTER TABLE tenants ADD COLUMN members_synced_at INTEGER;
-  ALTER TABLE tenants ADD COLUMN verified_owner_email TEXT;
-  ALTER TABLE signups ADD COLUMN account_id TEXT;
-  CREATE TABLE tenant_aliases (
-    slug TEXT PRIMARY KEY,
-    tenant_id TEXT NOT NULL,
-    created_at INTEGER NOT NULL
-  );
   CREATE TABLE mcp_clients (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
@@ -196,34 +135,11 @@ const MIGRATIONS = [
     created_at INTEGER NOT NULL
   );
   CREATE TABLE mcp_workspace_clients (
-    mcp_client_id TEXT NOT NULL,
-    tenant_id TEXT NOT NULL,
+    mcp_client_id TEXT NOT NULL REFERENCES mcp_clients(id),
+    tenant_id TEXT NOT NULL REFERENCES tenants(id),
     workspace_client_id TEXT NOT NULL,
     PRIMARY KEY (mcp_client_id, tenant_id)
   );
-  CREATE TABLE mcp_requests (
-    id TEXT PRIMARY KEY,
-    account_id TEXT NOT NULL,
-    client_id TEXT NOT NULL,
-    redirect_uri TEXT NOT NULL,
-    state TEXT,
-    code_challenge TEXT NOT NULL,
-    tenant_id TEXT,
-    verifier TEXT,
-    expires_at INTEGER NOT NULL
-  );
-  CREATE TABLE mcp_codes (
-    code_hash TEXT PRIMARY KEY,
-    client_id TEXT NOT NULL,
-    redirect_uri TEXT NOT NULL,
-    code_challenge TEXT NOT NULL,
-    tenant_id TEXT NOT NULL,
-    sealed TEXT NOT NULL,
-    expires_at INTEGER NOT NULL
-  );
-  `,
-  `
-  UPDATE tenants SET max_members = 2 WHERE plan = 'free' AND max_members = 1;
   `,
 ];
 
@@ -232,7 +148,6 @@ interface Row {
   slug: string;
   name: string;
   status: TenantStatus;
-  setup_token: string;
   max_members: number | null;
   max_projects: number | null;
   max_threads: number | null;
@@ -242,8 +157,6 @@ interface Row {
   polar_customer_id: string | null;
   polar_subscription_id: string | null;
   suspended_at: number | null;
-  db_file: string;
-  verified_owner_email: string | null;
 }
 
 const toTenant = (row: Row): Tenant => ({
@@ -251,7 +164,6 @@ const toTenant = (row: Row): Tenant => ({
   slug: row.slug,
   name: row.name,
   status: row.status,
-  setupToken: row.setup_token,
   maxMembers: row.max_members,
   maxProjects: row.max_projects,
   maxThreads: row.max_threads,
@@ -261,34 +173,6 @@ const toTenant = (row: Row): Tenant => ({
   polarCustomerId: row.polar_customer_id,
   polarSubscriptionId: row.polar_subscription_id,
   suspendedAt: row.suspended_at,
-  dbFile: row.db_file,
-  verifiedOwnerEmail: row.verified_owner_email,
-});
-
-interface SignupRow {
-  id: string;
-  slug: string;
-  name: string;
-  email: string;
-  plan: string;
-  browser_hash: string;
-  created_at: number;
-  expires_at: number;
-  tenant_slug: string | null;
-  account_id: string | null;
-}
-
-const toSignup = (row: SignupRow): Signup => ({
-  id: row.id,
-  slug: row.slug,
-  name: row.name,
-  email: row.email,
-  plan: row.plan,
-  browserHash: row.browser_hash,
-  createdAt: row.created_at,
-  expiresAt: row.expires_at,
-  tenantSlug: row.tenant_slug,
-  accountId: row.account_id,
 });
 
 export interface NewTenant {
@@ -301,7 +185,6 @@ export interface NewTenant {
   billingEmail?: string | null;
   polarCustomerId?: string | null;
   polarSubscriptionId?: string | null;
-  verifiedOwnerEmail?: string | null;
 }
 
 export interface TenantPatch {
@@ -343,7 +226,6 @@ export class ControlStore {
       slug: input.slug,
       name: input.name,
       status: 'active',
-      setup_token: randomToken(16),
       max_members: input.maxMembers ?? null,
       max_projects: input.maxProjects ?? null,
       max_threads: input.maxThreads ?? null,
@@ -353,15 +235,13 @@ export class ControlStore {
       polar_customer_id: input.polarCustomerId ?? null,
       polar_subscription_id: input.polarSubscriptionId ?? null,
       suspended_at: null,
-      db_file: `${id}.db`,
-      verified_owner_email: input.verifiedOwnerEmail ?? null,
     };
     this.db
       .query(
-        `INSERT INTO tenants (id, slug, name, status, setup_token, max_members, max_projects, max_threads, created_at,
-           plan, billing_email, polar_customer_id, polar_subscription_id, suspended_at, db_file, verified_owner_email)
-         VALUES ($id, $slug, $name, $status, $setup_token, $max_members, $max_projects, $max_threads, $created_at,
-           $plan, $billing_email, $polar_customer_id, $polar_subscription_id, $suspended_at, $db_file, $verified_owner_email)`,
+        `INSERT INTO tenants (id, slug, name, status, max_members, max_projects, max_threads, created_at,
+           plan, billing_email, polar_customer_id, polar_subscription_id, suspended_at)
+         VALUES ($id, $slug, $name, $status, $max_members, $max_projects, $max_threads, $created_at,
+           $plan, $billing_email, $polar_customer_id, $polar_subscription_id, $suspended_at)`,
       )
       .run({ ...row });
     return toTenant(row);
@@ -378,27 +258,33 @@ export class ControlStore {
     return row ? toTenant(row) : null;
   }
 
+  /** The first free address for a name: `acme`, `acme-2`, … Skips reserved names and old addresses. */
+  freeSlug(name: string): string {
+    const wanted = slugFrom(name);
+    for (let n = 1; ; n++) {
+      const suffix = n === 1 ? '' : `-${n}`;
+      const slug = `${wanted.slice(0, 32 - suffix.length).replace(/-+$/, '')}${suffix}`;
+      if (!slugProblem(slug) && !this.find(slug) && !this.aliasOf(slug)) return slug;
+    }
+  }
+
   /**
-   * Gives a workspace a new address. The old one stays an alias (forever: it's in script tags and
-   * share links), so nobody else can take it. Renaming back to an old address takes it back.
+   * Gives a workspace a new name and address. The old address stays an alias (forever: it's in script
+   * tags and share links), so nobody else can take it. Renaming back to an old address takes it back.
    */
-  rename(id: string, slug: string): Tenant {
+  rename(id: string, slug: string, name?: string): Tenant {
     const problem = slugProblem(slug);
     if (problem) throw new Error(problem);
     return this.transaction(() => {
       const tenant = this.findById(id);
       if (!tenant) throw new Error('No such workspace.');
-      if (tenant.slug === slug) return tenant;
-      const alias = this.aliasOf(slug);
-      const ownAlias = alias?.id === id;
-      if (this.find(slug) || (alias && !ownAlias) || (!ownAlias && !this.slugAvailable(slug, null))) throw new Error(`${slug} is already taken.`);
-      // Sign-ups and renewal links name the workspace by slug; they move along in the same transaction.
-      this.db.exec('PRAGMA defer_foreign_keys = ON');
-      this.db.query('DELETE FROM tenant_aliases WHERE slug = $slug').run({ slug });
-      this.db.query('INSERT INTO tenant_aliases (slug, tenant_id, created_at) VALUES ($old, $id, $now)').run({ old: tenant.slug, id, now: Date.now() });
-      this.db.query('UPDATE tenants SET slug = $slug WHERE id = $id').run({ slug, id });
-      this.db.query('UPDATE signups SET tenant_slug = $slug WHERE tenant_slug = $old').run({ slug, old: tenant.slug });
-      this.db.query('UPDATE renewals SET slug = $slug WHERE slug = $old').run({ slug, old: tenant.slug });
+      if (tenant.slug !== slug) {
+        const alias = this.aliasOf(slug);
+        if (this.find(slug) || (alias && alias.id !== id)) throw new Error(`${slug} is already taken.`);
+        this.db.query('DELETE FROM tenant_aliases WHERE slug = $slug').run({ slug });
+        this.db.query('INSERT INTO tenant_aliases (slug, tenant_id, created_at) VALUES ($old, $id, $now)').run({ old: tenant.slug, id, now: Date.now() });
+      }
+      this.db.query('UPDATE tenants SET slug = $slug, name = $name WHERE id = $id').run({ slug, name: name ?? tenant.name, id });
       return this.findById(id)!;
     });
   }
@@ -442,58 +328,6 @@ export class ControlStore {
       });
   }
 
-  // --- sign-ups ------------------------------------------------------------
-
-  createSignup(input: Omit<Signup, 'id' | 'createdAt' | 'tenantSlug' | 'accountId'> & { accountId?: string | null }): Signup {
-    const signup: Signup = { ...input, accountId: input.accountId ?? null, id: randomToken(16), createdAt: Date.now(), tenantSlug: null };
-    // The privacy policy promises this retention for sign-ups that never became a workspace. The margin
-    // past expiry leaves room for a late Polar webhook to still find its sign-up.
-    this.db
-      .query('DELETE FROM signups WHERE tenant_slug IS NULL AND expires_at <= $cutoff')
-      .run({ cutoff: signup.createdAt - ABANDONED_SIGNUP_RETENTION_MS });
-    this.db
-      .query(
-        `INSERT INTO signups (id, slug, name, email, plan, browser_hash, created_at, expires_at, tenant_slug, account_id)
-         VALUES ($id, $slug, $name, $email, $plan, $browserHash, $createdAt, $expiresAt, NULL, $accountId)`,
-      )
-      .run({
-        id: signup.id,
-        slug: signup.slug,
-        name: signup.name,
-        email: signup.email,
-        plan: signup.plan,
-        browserHash: signup.browserHash,
-        createdAt: signup.createdAt,
-        expiresAt: signup.expiresAt,
-        accountId: signup.accountId,
-      });
-    return signup;
-  }
-
-  findSignup(id: string): Signup | null {
-    const row = this.db.query<SignupRow, { id: string }>('SELECT * FROM signups WHERE id = $id').get({ id });
-    return row ? toSignup(row) : null;
-  }
-
-  setSignupExpiry(id: string, expiresAt: number): void {
-    this.db.query('UPDATE signups SET expires_at = $expiresAt WHERE id = $id').run({ id, expiresAt });
-  }
-
-  completeSignup(id: string, tenantSlug: string): void {
-    this.db.query('UPDATE signups SET tenant_slug = $tenantSlug WHERE id = $id').run({ id, tenantSlug });
-  }
-
-  /** Whether a slug is free: no workspace, and no open checkout from another browser holds it. */
-  slugAvailable(slug: string, browserHash: string | null, now = Date.now()): boolean {
-    if (this.find(slug) || this.aliasOf(slug)) return false;
-    const held = this.db
-      .query<{ n: number }, { slug: string; now: number; browserHash: string }>(
-        'SELECT COUNT(*) AS n FROM signups WHERE slug = $slug AND expires_at > $now AND tenant_slug IS NULL AND browser_hash != $browserHash',
-      )
-      .get({ slug, now, browserHash: browserHash ?? '' })!;
-    return held.n === 0;
-  }
-
   // --- billing -------------------------------------------------------------
 
   /** Records a webhook delivery. False if it was already processed (Polar retries deliveries). */
@@ -526,27 +360,6 @@ export class ControlStore {
         .query<SubscriptionState, { id: string }>('SELECT id, status, product_id AS productId, modified_at AS modifiedAt FROM subscriptions WHERE id = $id')
         .get({ id }) ?? null
     );
-  }
-
-  // --- renewal links ---------------------------------------------------------
-
-  /** A link token that lets whoever reads the billing email renew a paused workspace. */
-  createRenewal(slug: string, ttlMs: number): string {
-    const token = randomToken();
-    const now = Date.now();
-    this.db.query('DELETE FROM renewals WHERE expires_at <= $now').run({ now });
-    this.db
-      .query('INSERT INTO renewals (token_hash, slug, created_at, expires_at) VALUES ($hash, $slug, $now, $expiresAt)')
-      .run({ hash: hashToken(token), slug, now, expiresAt: now + ttlMs });
-    return token;
-  }
-
-  /** The workspace a renewal token is for, while the token is unexpired. */
-  renewalSlug(token: string, now = Date.now()): string | null {
-    const row = this.db
-      .query<{ slug: string }, { hash: string; now: number }>('SELECT slug FROM renewals WHERE token_hash = $hash AND expires_at > $now')
-      .get({ hash: hashToken(token), now });
-    return row?.slug ?? null;
   }
 
   /** A secret generated on first use and kept in control.db (e.g. the key behind sign-in hand-offs). */

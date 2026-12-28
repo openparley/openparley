@@ -14,9 +14,7 @@ input:focus{outline:none;border-color:#2c7f6b;box-shadow:0 0 0 0.5px #2c7f6b}
 button,.button{display:inline-block;font:inherit;font-weight:700;padding:8px 16px;border-radius:999px;border:1px solid #2c7f6b;background:#2c7f6b;color:#fff;cursor:pointer;margin-top:12px;text-decoration:none}
 .muted{color:#5e6672}.error{background:#fbe6df;border:1px solid #e8846b;color:#14181f;padding:10px 12px;border-radius:12px}
 header{display:flex;justify-content:space-between;align-items:center;margin-bottom:24px}footer{margin-top:40px;font-size:14px}footer a{color:inherit}
-.plans{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;margin:24px 0}.plans section{margin:0}.price{font-size:20px;font-weight:700;margin:0}
 .address{display:flex;align-items:center;gap:6px}.address input{flex:1}.address span{white-space:nowrap}
-.address-choice{margin:12px 0 0}.address-choice summary{list-style:none;cursor:pointer}.address-choice summary::-webkit-details-marker{display:none}.address-choice .change{color:#1f5a4c;text-decoration:underline}.address-choice[open] .change{display:none}
 fieldset{border:0;padding:0;margin:12px 0 0}legend{font-weight:600;margin-bottom:4px;padding:0}
 .choice{display:flex;gap:8px;align-items:center;font-weight:400;margin:6px 0}.choice input{width:auto}
 .ok{background:#ddf1ea;border:1px solid #7cc7b2;padding:10px 12px;border-radius:12px}
@@ -70,3 +68,11 @@ export function Message({ title, children }: { title: string; children: Child })
   );
 }
 
+export function ErrorBox({ error }: { error?: string }) {
+  if (!error) return null;
+  return (
+    <p class="error" role="alert">
+      {error}
+    </p>
+  );
+}

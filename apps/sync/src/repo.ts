@@ -401,6 +401,11 @@ export class Repo {
   }
 
   /** Null for `userId`: whoever it belongs to (admins). */
+  renameAgentToken(id: string, userId: string | null, name: string): void {
+    this.db.query('UPDATE agent_tokens SET name = $name WHERE id = $id AND ($userId IS NULL OR user_id = $userId)').run({ id, userId, name });
+  }
+
+  /** Null for `userId`: whoever it belongs to (admins). */
   deleteAgentToken(id: string, userId: string | null): void {
     this.db.query('DELETE FROM agent_tokens WHERE id = $id AND ($userId IS NULL OR user_id = $userId)').run({ id, userId });
   }

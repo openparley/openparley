@@ -132,21 +132,22 @@ describe('one MCP URL for every workspace', () => {
     expect(server).toMatchObject({ issuer: CONTROL, registration_endpoint: `${CONTROL}/oauth/register`, code_challenge_methods_supported: ['S256'] });
   });
 
-  test('sign in, the only workspace is picked, approve on its consent page; the agent works, refreshes and revokes', async () => {
+  test('sign in, approve on one page; the agent works, refreshes and revokes', async () => {
     const { cloud, mails } = makeCloud();
     const { url, owner, tenant } = await workspace(cloud, 'acme');
 
     const clientId = await register(cloud);
     const me = browser(cloud);
-    // Not signed in: Cloud's sign-in first, then straight to the workspace's consent page (one workspace).
+    // Not signed in: Cloud's sign-in first, then the one approval page.
     const login = await me.go(authorizeUrl(clientId));
     expect(login.url).toStartWith(`${CONTROL}/login`);
+    expect(login.html).toContain('Sign in to connect Claude Code');
     const consent = await me.go(`${CONTROL}/auth/github?${new URLSearchParams({ next: new URL(login.url).searchParams.get('next')! })}`);
-    expect(consent.url).toStartWith(`${url}/oauth/authorize`);
-    expect(consent.html).toContain('Connect an agent?');
-    expect(consent.html).toContain('Claude Code');
+    expect(consent.url).toStartWith(`${CONTROL}/oauth/authorize`);
+    expect(consent.html).toContain('Connect Claude Code?');
+    expect(consent.html).toContain('acme.parley.test');
 
-    const back = await me.post(`${url}/oauth/authorize`, { ...hiddenInputs(consent.html), name: 'Claude Code', decision: 'approve' });
+    const back = await me.post(`${CONTROL}/oauth/authorize`, { ...hiddenInputs(consent.html), decision: 'approve' });
     const callback = new URL(back.url);
     expect(callback.origin + callback.pathname).toBe(REDIRECT);
     expect(callback.searchParams.get('state')).toBe('agent-state');
@@ -162,7 +163,7 @@ describe('one MCP URL for every workspace', () => {
     expect(tools.status).toBe(200);
     expect(JSON.stringify(await tools.json())).toContain('list_threads');
     // The agent shows up on the workspace's admin page like any other.
-    expect((await owner.go(`${url}/admin`)).html).toContain('Claude Code');
+    expect((await owner.go(`${url}/admin?show=all`)).html).toContain('Claude Code');
 
     const refreshed = (await (await token(cloud, { grant_type: 'refresh_token', refresh_token: issued.refresh_token!, client_id: clientId })).json()) as Record<string, string>;
     expect(refreshed.access_token).toStartWith(`${tenant.id}.opa_`);
@@ -187,11 +188,9 @@ describe('one MCP URL for every workspace', () => {
     const me = browser(cloud);
     await me.go(`${CONTROL}/auth/github`);
     const picker = await me.go(authorizeUrl(clientId));
-    expect(picker.html).toContain('Which workspace should it work in?');
+    expect(picker.html).toContain('Which workspace?');
     const globex = cloud.control.find('globex')!;
-    const consent = await me.post(`${CONTROL}/oauth/authorize`, { request: hiddenInputs(picker.html).request!, workspace: globex.id });
-    expect(consent.url).toStartWith('https://globex.parley.test/oauth/authorize');
-    const back = new URL((await me.post('https://globex.parley.test/oauth/authorize', { ...hiddenInputs(consent.html), name: 'Claude Code', decision: 'approve' })).url);
+    const back = new URL((await me.post(`${CONTROL}/oauth/authorize`, { ...hiddenInputs(picker.html), workspace: globex.id, decision: 'approve' })).url);
     const issued = (await (await token(cloud, { grant_type: 'authorization_code', code: back.searchParams.get('code')!, code_verifier: VERIFIER, client_id: clientId })).json()) as Record<string, string>;
     expect(issued.access_token).toStartWith(`${globex.id}.`);
     const acme = cloud.control.find('acme')!;
@@ -201,25 +200,54 @@ describe('one MCP URL for every workspace', () => {
     expect((await mcp(cloud, issued.access_token!)).status).toBe(402);
   });
 
-  test('no workspace yet: create one from the picker and come straight back', async () => {
+  test('no workspace yet: approving makes one, once', async () => {
     const { cloud } = makeCloud();
     const clientId = await register(cloud);
     const me = browser(cloud);
-    await me.go(`${CONTROL}/auth/github`);
-    const picker = await me.go(authorizeUrl(clientId));
-    expect(picker.html).toContain('Create a workspace');
-    // Sign-up is closed without Polar; the link still carries the way back.
-    expect(picker.html).toContain(`/signup?plan=free&amp;next=${encodeURIComponent('/oauth/authorize?')}`);
+    const login = await me.go(authorizeUrl(clientId));
+    const consent = await me.go(`${CONTROL}/auth/github?${new URLSearchParams({ next: new URL(login.url).searchParams.get('next')! })}`);
+    expect(consent.html).toContain('Your new workspace');
+    expect(consent.html).toContain('olivia-dev.parley.test');
+    expect(cloud.stats().workspaces).toBe(0);
+    const approve = () => me.post(`${CONTROL}/oauth/authorize`, { ...hiddenInputs(consent.html), decision: 'approve' });
+    const code = new URL((await approve()).url).searchParams.get('code')!;
+    const tenant = cloud.control.find('olivia-dev')!;
+    expect(tenant).toMatchObject({ plan: 'free', maxMembers: 2, billingEmail: 'olivia@acme.test' });
+    const issued = (await (await token(cloud, { grant_type: 'authorization_code', code, code_verifier: VERIFIER, client_id: clientId })).json()) as Record<string, string>;
+    const setup = await mcp(cloud, issued.access_token!, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'get_setup', arguments: {} } });
+    expect(JSON.stringify(await setup.json())).toContain('https://olivia-dev.parley.test/openparley.js?project=');
+    // A second click on the same page doesn't make a second one.
+    await approve();
+    expect(cloud.stats().workspaces).toBe(1);
   });
 
-  test('declining on the consent page tells the agent', async () => {
-    const { cloud, mails } = makeCloud();
-    const { url, owner } = await workspace(cloud, 'acme');
+  test('only a workspace you are in, and only with the agent that asked', async () => {
+    const { cloud } = makeCloud();
+    await workspace(cloud, 'acme');
+    const other = cloud.provision({ slug: 'globex', name: 'Globex' }, { email: 'someone@else.test' });
     const clientId = await register(cloud);
     const me = browser(cloud);
     await me.go(`${CONTROL}/auth/github`);
     const consent = await me.go(authorizeUrl(clientId));
-    const back = new URL((await me.post(`${url}/oauth/authorize`, { ...hiddenInputs(consent.html), decision: 'deny' })).url);
+    const refused = await me.post(`${CONTROL}/oauth/authorize`, { ...hiddenInputs(consent.html), workspace: other.id, decision: 'approve' });
+    expect(refused.res.status).toBe(400);
+    expect(refused.html).toContain('not in that workspace');
+
+    const code = new URL((await me.post(`${CONTROL}/oauth/authorize`, { ...hiddenInputs(consent.html), decision: 'approve' })).url).searchParams.get('code')!;
+    const stolen = await token(cloud, { grant_type: 'authorization_code', code, code_verifier: 'x'.repeat(50), client_id: clientId });
+    expect(stolen.status).toBe(400);
+    const elsewhere = await token(cloud, { grant_type: 'authorization_code', code, code_verifier: VERIFIER, client_id: await register(cloud) });
+    expect(((await elsewhere.json()) as { error: string }).error).toBe('invalid_grant');
+  });
+
+  test('declining tells the agent', async () => {
+    const { cloud } = makeCloud();
+    await workspace(cloud, 'acme');
+    const clientId = await register(cloud);
+    const me = browser(cloud);
+    await me.go(`${CONTROL}/auth/github`);
+    const consent = await me.go(authorizeUrl(clientId));
+    const back = new URL((await me.post(`${CONTROL}/oauth/authorize`, { ...hiddenInputs(consent.html), decision: 'deny' })).url);
     expect(back.searchParams.get('error')).toBe('access_denied');
     expect(back.searchParams.get('state')).toBe('agent-state');
   });

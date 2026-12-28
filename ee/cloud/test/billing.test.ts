@@ -1,4 +1,3 @@
-import { Database } from 'bun:sqlite';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -6,7 +5,6 @@ import { join } from 'node:path';
 import { ACCOUNT_COOKIE } from '../src/account-routes';
 import { Cloud } from '../src/cloud';
 import { loadCloudConfig } from '../src/config';
-import { ControlStore } from '../src/control';
 import type { Mail } from '../src/mailer';
 import { signWebhook, verifyWebhook, type PolarSubscription } from '../src/polar';
 
@@ -18,7 +16,6 @@ const POLAR_ENV = {
   POLAR_ACCESS_TOKEN: 'polar_test_token',
   POLAR_WEBHOOK_SECRET: SECRET,
   POLAR_PRODUCT_TEAM: PRODUCTS.team,
-  POLAR_ORG: 'openparley',
   POLAR_SERVER: 'sandbox',
 };
 
@@ -106,7 +103,7 @@ async function webhook(cloud: Cloud, type: string, data: unknown, options: { id?
 }
 
 const T0 = Date.parse('2026-11-01T10:00:00Z');
-function subscription(signup: string, overrides: Partial<PolarSubscription> & { at?: number } = {}): PolarSubscription {
+function subscription(workspace: string, overrides: Partial<PolarSubscription> & { at?: number } = {}): PolarSubscription {
   const { at = T0, ...rest } = overrides;
   return {
     id: 'sub-1',
@@ -115,20 +112,18 @@ function subscription(signup: string, overrides: Partial<PolarSubscription> & { 
     modified_at: new Date(at).toISOString(),
     customer_id: 'cust-1',
     product_id: PRODUCTS.team,
-    metadata: { signup, slug: 'acme' },
-    customer: { email: 'billing@acme.test' },
+    metadata: { workspace },
+    customer: { email: 'olivia@acme.test' },
     ...rest,
   };
 }
 
-/** Fills in the sign-up form and follows it to the (fake) Polar checkout. Returns the sign-up id. */
-async function signUp(b: ReturnType<typeof browser>, fields: Partial<Record<'name' | 'slug' | 'plan', string>> = {}) {
-  const res = await b.post(`${CONTROL}/signup`, { name: 'Acme', slug: 'acme', plan: 'team', ...fields });
-  expect(res.status).toBe(303);
-  return res;
+/** A free workspace at acme.<domain>, owned by olivia@acme.test, and her browser on Cloud. */
+function freeWorkspace(ctx = setup({ env: { SUPPORT_EMAIL: 'help@parley.test' } })) {
+  const { id } = ctx.cloud.provision({ slug: 'acme', name: 'Acme', plan: 'free', maxMembers: 2, billingEmail: 'olivia@acme.test' }, { email: 'olivia@acme.test' });
+  const acme = () => ctx.cloud.control.findById(id)!;
+  return { ...ctx, id, acme, plan: () => acme().plan, page: `${CONTROL}/workspaces/${id}`, b: browser(ctx.cloud) };
 }
-
-const signupIdOf = (checkout: { body: any }) => checkout.body.metadata.signup as string;
 
 describe('webhook signatures', () => {
   test('accepts Polar-signed events and rejects everything else', async () => {
@@ -151,304 +146,234 @@ describe('webhook signatures', () => {
     expect(verifyWebhook(body, headers, SECRET, now).type).toBe('order.paid');
   });
 
-  test('without Polar configured there is no webhook endpoint and sign-up is closed', async () => {
+  test('without Polar configured there is no webhook endpoint, and workspaces are free', async () => {
     const dataDir = mkdtempSync(join(tmpdir(), 'openparley-billing-'));
     const cloud = new Cloud({ ...loadCloudConfig({ CLOUD_DOMAIN: DOMAIN, DATA_DIR: dataDir }), overlayDir: '/nonexistent' });
     clouds.push(cloud);
     expect((await cloud.fetch(new Request(`${CONTROL}/webhooks/polar`, { method: 'POST', body: '{}' }))).status).toBe(404);
-    expect(await (await cloud.fetch(new Request(`${CONTROL}/`))).text()).toContain('Sign-up is not open yet');
-    expect((await browser(cloud).post(`${CONTROL}/signup`, { name: 'A', slug: 'a', email: 'a@a.test', plan: 'team' })).status).toBe(503);
+    const b = browser(cloud);
+    await b.request(`${CONTROL}/`);
+    const tenant = cloud.control.find('olivia')!;
+    expect(tenant.plan).toBe('free');
+    const page = await (await b.request(`${CONTROL}/workspaces/${tenant.id}`)).text();
+    expect(page).toContain('olivia is on Free');
+    expect(page).not.toContain('Upgrade to Team');
+    expect((await b.post(`${CONTROL}/workspaces/${tenant.id}/upgrade`, {})).headers.get('location')).toBe(`${CONTROL}/workspaces/${tenant.id}`);
   });
 });
 
-describe('sign-up', () => {
-  test('the terms, DPA and privacy policy are linked before signing up, and in every workspace', async () => {
+describe('starting a workspace', () => {
+  test('the first sign-in makes a free workspace named after you, and opens it', async () => {
+    const { cloud, customers, checkouts, mails } = setup();
+    const b = browser(cloud);
+    const res = await b.request(`${CONTROL}/`);
+    expect(new URL(res.headers.get('location')!).host).toBe(`olivia.${DOMAIN}`);
+    const tenant = cloud.control.find('olivia')!;
+    expect(tenant).toMatchObject({ name: 'olivia', plan: 'free', maxMembers: 2, maxThreads: null, maxProjects: null, billingEmail: 'olivia@acme.test', polarSubscriptionId: null });
+    const landed = await cloud.fetch(new Request(res.headers.get('location')!, { redirect: 'manual' }));
+    expect(landed.headers.get('location')).toBe('/admin');
+    // Polar hears about it in the background.
+    await Bun.sleep(1);
+    expect(customers.get('olivia@acme.test')).toMatchObject({ name: 'olivia', metadata: { workspace: tenant.id } });
+    expect(cloud.control.find('olivia')!.polarCustomerId).toBe('cust-1');
+    expect(checkouts).toHaveLength(0);
+    expect(mails).toHaveLength(0);
+    // The next visit opens the same one.
+    expect((await b.request(`${CONTROL}/`)).headers.get('location')).toBe(`/open/${tenant.id}`);
+    expect(cloud.stats().workspaces).toBe(1);
+  });
+
+  test('taken, old and reserved addresses get a suffix', async () => {
+    const { cloud } = setup();
+    cloud.provision({ slug: 'acme', name: 'Acme' }, { email: 'owner@example.com' });
+    cloud.control.rename(cloud.control.find('acme')!.id, 'acme-inc');
+    expect(cloud.control.freeSlug('Acme')).toBe('acme-2');
+    expect(cloud.control.freeSlug('MCP')).toBe('mcp-2');
+    expect(cloud.control.freeSlug('')).toBe('workspace');
+  });
+
+  test("Polar being down doesn't get in the way", async () => {
+    const { cloud } = setup({ polarDown: true });
+    await browser(cloud).request(`${CONTROL}/`);
+    await Bun.sleep(1);
+    expect(cloud.control.find('olivia')).toMatchObject({ plan: 'free', polarCustomerId: null });
+  });
+
+  test('another one is a click on the workspaces page, and then you choose', async () => {
+    const { cloud, customers } = setup();
+    const b = browser(cloud);
+    await b.request(`${CONTROL}/`);
+    expect((await b.post(`${CONTROL}/workspaces`, {})).headers.get('location')).toStartWith(`https://olivia-2.${DOMAIN}/`);
+    expect((await b.request(`${CONTROL}/`)).headers.get('location')).toBe('/workspaces');
+    const list = await (await b.request(`${CONTROL}/workspaces`)).text();
+    expect(list).toContain(`olivia.${DOMAIN} · owner`);
+    expect(list).toContain(`olivia-2.${DOMAIN} · owner`);
+    // Same person: Polar has one customer per email.
+    await Bun.sleep(1);
+    expect(customers.size).toBe(1);
+    expect(cloud.control.find('olivia-2')!.polarCustomerId).toBe('cust-1');
+  });
+
+  test('the terms, DPA and privacy policy are linked before signing in, and in every workspace', async () => {
     const { cloud } = setup({ env: { SITE_URL: 'https://openparley.test/' } });
-    const page = await (await browser(cloud).request(`${CONTROL}/signup`)).text();
-    const agreement = page.slice(page.indexOf('By continuing'), page.indexOf('type="submit"'));
-    for (const path of ['/terms', '/dpa', '/privacy']) expect(agreement).toContain(`href="https://openparley.test${path}"`);
-    expect(page).toContain('href="https://openparley.test/imprint"');
+    const page = await (await browser(cloud, null).request(`${CONTROL}/login`)).text();
+    expect(page).toContain('By continuing');
+    for (const path of ['/terms', '/dpa', '/privacy', '/imprint']) expect(page).toContain(`href="https://openparley.test${path}"`);
 
     cloud.provision({ slug: 'acme', name: 'Acme' }, { email: 'owner@example.com' });
     const login = await (await cloud.fetch(new Request(`https://acme.${DOMAIN}/login`))).text();
     expect(login).toContain('href="https://openparley.test/privacy"');
   });
 
-  test('without a Cloud account, sign-up starts with signing in, and comes back to the plan', async () => {
-    const { cloud } = setup();
-    const anonymous = browser(cloud, null);
-    const page = await (await anonymous.request(`${CONTROL}/signup?plan=team`)).text();
-    expect(page).toContain('Email me a sign-in link');
-    expect(page).toContain('<input type="hidden" name="next" value="/signup?plan=team"/>');
-    expect(page).not.toContain('name="name"');
-    const res = await anonymous.post(`${CONTROL}/signup`, { name: 'Acme', plan: 'free' });
-    expect(res.status).toBe(303);
-    expect(res.headers.get('location')).toBe('/signup?plan=free');
-    expect(cloud.stats().workspaces).toBe(0);
-  });
-
   test('without SITE_URL (development) there are no legal links', async () => {
     const { cloud } = setup();
-    expect(await (await browser(cloud).request(`${CONTROL}/signup`)).text()).not.toContain('By continuing');
-  });
-
-  test('form → checkout → webhook → the account owns the workspace', async () => {
-    const { cloud, mails, checkouts } = setup();
-    const b = browser(cloud);
-    expect(await (await b.request(`${CONTROL}/signup`)).text()).toContain('value="free" checked');
-    expect(await (await b.request(`${CONTROL}/signup?plan=team`)).text()).toContain('value="team" checked');
-
-    const res = await signUp(b);
-    expect(res.headers.get('location')).toBe('https://sandbox.polar.sh/checkout/1');
-    expect(checkouts[0]!.url).toBe('https://sandbox-api.polar.sh/v1/checkouts/');
-    expect(checkouts[0]!.auth).toBe('Bearer polar_test_token');
-    expect(checkouts[0]!.body).toMatchObject({ products: [PRODUCTS.team], customer_email: 'olivia@acme.test', metadata: { slug: 'acme' } });
-    const signup = signupIdOf(checkouts[0]!);
-    expect(checkouts[0]!.body.success_url).toBe(`${CONTROL}/signup/done?signup=${signup}`);
-
-    // Back from Polar before the webhook has arrived: the page waits.
-    const waitingHtml = await (await b.request(`${CONTROL}/signup/done?signup=${signup}`)).text();
-    expect(waitingHtml).toContain('Setting up your workspace');
-    expect(waitingHtml).toContain('http-equiv="refresh"');
-
-    // A checkout that hasn't been paid doesn't provision anything.
-    await webhook(cloud, 'subscription.created', subscription(signup, { status: 'incomplete' }));
-    expect(cloud.control.find('acme')).toBeNull();
-
-    expect((await webhook(cloud, 'subscription.active', subscription(signup, { at: T0 + 1 }))).status).toBe(202);
-    const tenant = cloud.control.find('acme')!;
-    expect(tenant).toMatchObject({ name: 'Acme', status: 'active', plan: 'team', maxMembers: null, maxThreads: null, billingEmail: 'billing@acme.test', polarCustomerId: 'cust-1', polarSubscriptionId: 'sub-1' });
-    expect(cloud.hasOwner('acme')).toBe(true);
-    expect(mails).toHaveLength(1);
-    expect(mails[0]!.to).toBe('billing@acme.test');
-    expect(mails[0]!.text).toContain(`${CONTROL}/open/${tenant.id}`);
-    expect(mails[0]!.text).toContain('https://sandbox.polar.sh/openparley/portal');
-    // Opening it goes through the Cloud account, so the page can show the link to anyone.
-    expect(await (await b.request(`${CONTROL}/signup/done?signup=${signup}`)).text()).toContain(`href="/open/${tenant.id}"`);
-  });
-
-  test('validates the form and keeps a slug reserved while its checkout is open', async () => {
-    const { cloud, checkouts } = setup();
-    cloud.provision({ slug: 'taken', name: 'Taken' }, { email: 'owner@example.com' });
-    const b = browser(cloud);
-    for (const [fields, message] of [
-      [{ slug: 'Not A Slug!' }, 'lowercase letters'],
-      [{ slug: 'cloud' }, 'reserved'],
-      [{ slug: 'mcp' }, 'reserved'],
-      [{ slug: 'taken' }, 'already taken'],
-      [{ name: '' }, 'Give your workspace a name'],
-    ] as Array<[Record<string, string>, string]>) {
-      const res = await b.post(`${CONTROL}/signup`, { name: 'Acme', slug: 'acme', plan: 'team', ...fields });
-      expect(res.status).toBe(400);
-      expect(await res.text()).toContain(message);
-    }
-    expect(checkouts).toHaveLength(0);
-
-    await signUp(b);
-    // Someone else can't grab the address while the first checkout is open…
-    const other = await browser(cloud, 'x@x.test').post(`${CONTROL}/signup`, { name: 'Acme 2', slug: 'acme', plan: 'team' });
-    expect(other.status).toBe(400);
-    // …but the same browser can go back and try again.
-    await signUp(b);
-    expect(checkouts).toHaveLength(2);
-  });
-
-  test('a failed checkout shows an error and releases the address', async () => {
-    const { cloud } = setup({ polarDown: true });
-    const res = await browser(cloud).post(`${CONTROL}/signup`, { name: 'Acme', slug: 'acme', plan: 'team' });
-    expect(res.status).toBe(502);
-    expect(await res.text()).toContain("start the checkout");
-    expect(cloud.control.slugAvailable('acme', null)).toBe(true);
-  });
-
-  test('if the address was taken while paying, the workspace gets the closest free one', async () => {
-    const { cloud, checkouts } = setup();
-    await signUp(browser(cloud));
-    cloud.provision({ slug: 'acme', name: 'Someone else' }, { email: 'owner@example.com' });
-    await webhook(cloud, 'subscription.active', subscription(signupIdOf(checkouts[0]!)));
-    expect(cloud.control.findBySubscription('sub-1')!.slug).toBe('acme-2');
-  });
-
-  test('an active subscription without a sign-up is left for an operator', async () => {
-    const { cloud, mails } = setup();
-    const res = await webhook(cloud, 'subscription.active', subscription('unknown'));
-    expect(res.status).toBe(202);
-    expect(cloud.stats().workspaces).toBe(0);
-    expect(mails).toHaveLength(0);
+    expect(await (await browser(cloud, null).request(`${CONTROL}/login`)).text()).not.toContain('By continuing');
   });
 });
 
 describe('subscription lifecycle', () => {
   async function subscribed() {
-    const ctx = setup({ env: { SUPPORT_EMAIL: 'help@parley.test' } });
-    await signUp(browser(ctx.cloud));
-    const signup = signupIdOf(ctx.checkouts[0]!);
-    await webhook(ctx.cloud, 'subscription.active', subscription(signup));
-    const plan = () => ctx.cloud.control.find('acme')!.plan;
-    return { ...ctx, signup, plan };
+    const ctx = freeWorkspace();
+    await webhook(ctx.cloud, 'subscription.active', subscription(ctx.id));
+    return ctx;
   }
   const health = async (cloud: Cloud) => (await cloud.fetch(new Request(`https://acme.${DOMAIN}/health`))).status;
 
   test('a redelivered event is processed once', async () => {
-    const { cloud, mails, checkouts } = setup();
-    await signUp(browser(cloud));
-    const data = subscription(signupIdOf(checkouts[0]!));
+    const { cloud, mails, id } = freeWorkspace();
+    const data = subscription(id);
     for (let i = 0; i < 3; i++) expect((await webhook(cloud, 'subscription.active', data, { id: 'msg_same' })).status).toBe(202);
-    // Different deliveries describing the same active subscription don't provision twice either.
+    // Different deliveries describing the same active subscription don't email twice either.
     await webhook(cloud, 'subscription.updated', data);
-    expect(cloud.stats().workspaces).toBe(1);
     expect(mails).toHaveLength(1);
     expect(cloud.control.eventCount()).toBe(2);
   });
 
   test('cancel at period end keeps Team; when the subscription ends the workspace drops to Free and keeps working', async () => {
-    const { cloud, signup, plan, mails } = await subscribed();
-    await webhook(cloud, 'subscription.canceled', subscription(signup, { cancel_at_period_end: true, at: T0 + 1000 } as any));
+    const { cloud, id, plan, mails } = await subscribed();
+    await webhook(cloud, 'subscription.canceled', subscription(id, { cancel_at_period_end: true, at: T0 + 1000 } as any));
     expect(plan()).toBe('team');
-    await webhook(cloud, 'subscription.revoked', subscription(signup, { status: 'canceled', at: T0 + 2000 }));
+    await webhook(cloud, 'subscription.revoked', subscription(id, { status: 'canceled', at: T0 + 2000 }));
     expect(cloud.control.find('acme')).toMatchObject({ status: 'active', plan: 'free', maxMembers: 2, maxThreads: null, suspendedAt: null, polarSubscriptionId: 'sub-1' });
     expect(await health(cloud)).toBe(200);
     const mail = mails.at(-1)!;
-    expect(mail).toMatchObject({ to: 'billing@acme.test', replyTo: 'help@parley.test', subject: 'Your OpenParley workspace Acme is now on the free plan' });
+    expect(mail).toMatchObject({ to: 'olivia@acme.test', replyTo: 'help@parley.test', subject: 'Your OpenParley workspace Acme is now on the free plan' });
     expect(mail.text).toContain('Nothing is deleted');
-    expect(mail.text).toContain(`${CONTROL}/renew?token=`);
+    expect(mail.text).toContain(`${CONTROL}/workspaces/${id}`);
     // Another event about the ended subscription doesn't email again.
-    await webhook(cloud, 'subscription.updated', subscription(signup, { status: 'canceled', at: T0 + 3000 }));
+    await webhook(cloud, 'subscription.updated', subscription(id, { status: 'canceled', at: T0 + 3000 }));
     expect(mails.filter((m) => m.subject.includes('free plan'))).toHaveLength(1);
   });
 
   test('past due stays on Team (Polar retries payment); unpaid drops to Free; paying again restores Team', async () => {
-    const { cloud, signup, plan, mails } = await subscribed();
-    await webhook(cloud, 'subscription.past_due', subscription(signup, { status: 'past_due', at: T0 + 1000 }));
+    const { cloud, id, plan, mails } = await subscribed();
+    await webhook(cloud, 'subscription.past_due', subscription(id, { status: 'past_due', at: T0 + 1000 }));
     expect(plan()).toBe('team');
-    await webhook(cloud, 'subscription.updated', subscription(signup, { status: 'unpaid', at: T0 + 2000 }));
+    await webhook(cloud, 'subscription.updated', subscription(id, { status: 'unpaid', at: T0 + 2000 }));
     expect(plan()).toBe('free');
-    await webhook(cloud, 'subscription.updated', subscription(signup, { status: 'active', at: T0 + 3000 }));
+    await webhook(cloud, 'subscription.updated', subscription(id, { status: 'active', at: T0 + 3000 }));
     expect(cloud.control.find('acme')).toMatchObject({ plan: 'team', maxThreads: null });
     expect(mails.at(-1)!.subject).toBe('Acme is now on OpenParley Team');
   });
 
   test('a subscription event applies the plan\'s limits', async () => {
-    const { cloud, signup } = await subscribed();
+    const { cloud, id } = await subscribed();
     // A paid plan lifts every limit it doesn't set, e.g. one an operator set by hand.
     cloud.control.update('acme', { maxThreads: 100, maxMembers: 3 });
-    await webhook(cloud, 'subscription.updated', subscription(signup, { at: T0 + 500 }));
+    await webhook(cloud, 'subscription.updated', subscription(id, { at: T0 + 500 }));
     expect(cloud.control.find('acme')).toMatchObject({ plan: 'team', maxMembers: null, maxThreads: null });
     // An unknown product (e.g. a retired price) keeps the current limits.
     cloud.control.update('acme', { maxMembers: 3 });
-    await webhook(cloud, 'subscription.updated', subscription(signup, { product_id: 'something-else', at: T0 + 2000 }));
+    await webhook(cloud, 'subscription.updated', subscription(id, { product_id: 'something-else', at: T0 + 2000 }));
     expect(cloud.control.find('acme')).toMatchObject({ plan: 'team', maxMembers: 3 });
   });
 
   test('events arriving out of order never undo a newer state', async () => {
-    const { cloud, signup, plan } = await subscribed();
-    await webhook(cloud, 'subscription.revoked', subscription(signup, { status: 'canceled', at: T0 + 5000 }));
-    await webhook(cloud, 'subscription.updated', subscription(signup, { status: 'active', at: T0 + 4000 }));
+    const { cloud, id, plan } = await subscribed();
+    await webhook(cloud, 'subscription.revoked', subscription(id, { status: 'canceled', at: T0 + 5000 }));
+    await webhook(cloud, 'subscription.updated', subscription(id, { status: 'active', at: T0 + 4000 }));
     expect(plan()).toBe('free');
   });
 
   test('billing never lifts an operator\'s pause', async () => {
-    const { cloud, signup } = await subscribed();
+    const { cloud, id } = await subscribed();
     cloud.control.update('acme', { status: 'suspended' });
-    await webhook(cloud, 'subscription.updated', subscription(signup, { at: T0 + 1000 }));
-    await webhook(cloud, 'subscription.revoked', subscription(signup, { status: 'canceled', at: T0 + 2000 }));
+    await webhook(cloud, 'subscription.updated', subscription(id, { at: T0 + 1000 }));
+    await webhook(cloud, 'subscription.revoked', subscription(id, { status: 'canceled', at: T0 + 2000 }));
     expect(cloud.control.find('acme')).toMatchObject({ status: 'suspended', plan: 'free' });
     expect(await health(cloud)).toBe(402);
   });
 
-  test('a subscription that ended before its activation arrived is never provisioned', async () => {
-    const { cloud, checkouts } = setup();
-    await signUp(browser(cloud));
-    const signup = signupIdOf(checkouts[0]!);
-    await webhook(cloud, 'subscription.revoked', subscription(signup, { status: 'canceled', at: T0 + 5000 }));
-    await webhook(cloud, 'subscription.active', subscription(signup, { at: T0 + 1000 }));
-    expect(cloud.stats().workspaces).toBe(0);
+  test('a subscription that ended before its activation arrived never upgrades the workspace', async () => {
+    const { cloud, id, plan } = freeWorkspace();
+    await webhook(cloud, 'subscription.revoked', subscription(id, { status: 'canceled', at: T0 + 5000 }));
+    await webhook(cloud, 'subscription.active', subscription(id, { at: T0 + 1000 }));
+    expect(plan()).toBe('free');
+  });
+
+  test('a subscription that names no workspace is left for an operator', async () => {
+    const { cloud, mails, plan } = freeWorkspace();
+    expect((await webhook(cloud, 'subscription.active', subscription('unknown'))).status).toBe(202);
+    expect(plan()).toBe('free');
+    expect(mails).toHaveLength(0);
   });
 });
 
 describe('after a subscription ends', () => {
   async function ended(polarStatus: PolarSubscription['status'] = 'canceled') {
-    const ctx = setup({ env: { SUPPORT_EMAIL: 'help@parley.test' } });
-    const b = browser(ctx.cloud);
-    await signUp(b);
-    const signup = signupIdOf(ctx.checkouts[0]!);
-    await webhook(ctx.cloud, 'subscription.active', subscription(signup));
-    await webhook(ctx.cloud, 'subscription.updated', subscription(signup, { status: polarStatus, at: T0 + 1000 }));
-    expect(ctx.cloud.control.find('acme')!.plan).toBe('free');
-    return { ...ctx, b, signup };
+    const ctx = freeWorkspace();
+    await webhook(ctx.cloud, 'subscription.active', subscription(ctx.id));
+    await webhook(ctx.cloud, 'subscription.updated', subscription(ctx.id, { status: polarStatus, at: T0 + 1000 }));
+    expect(ctx.plan()).toBe('free');
+    return ctx;
   }
-  const linkIn = (text: string) => /(https:\/\/cloud\.parley\.test\/renew\?token=[\w-]+)/.exec(text)![1]!;
 
-  test('the billing contact upgrades again as the same Polar customer; the old subscription no longer matters', async () => {
-    const { cloud, b, mails, checkouts, signup } = await ended();
-    const page = await (await b.request(`${CONTROL}/workspaces/acme`)).text();
-    expect(page).toContain('Acme is on the free plan');
-    expect(page).toContain('Team subscription has ended');
+  test('the owner upgrades again as the same Polar customer; the old subscription no longer matters', async () => {
+    const { cloud, b, mails, checkouts, id, page, acme, plan } = await ended();
+    const html = await (await b.request(page)).text();
+    expect(html).toContain('Acme is on Free');
+    expect(html).toContain('Team subscription has ended');
     // It had a subscription already, so no second free trial.
-    expect(page).toContain('Team</strong>, $19/month');
-    expect(page).toContain('Email an upgrade link to b•••@acme.test');
-    expect(page).not.toContain('billing@acme.test');
+    expect(html).toContain('Team</strong>, $19 a month');
 
-    const sent = await b.post(`${CONTROL}/workspaces/acme/renewal-link`, {});
-    expect(await sent.text()).toContain('emailed a link to b•••@acme.test');
-    const mail = mails.at(-1)!;
-    expect(mail).toMatchObject({ to: 'billing@acme.test', replyTo: 'help@parley.test', subject: 'Upgrade your OpenParley workspace Acme' });
-    const link = linkIn(mail.text);
-
-    // Opening the link (or a mail scanner prefetching it) changes nothing.
-    expect(await (await b.request(link)).text()).toContain('name="plan" value="team"');
-    expect(checkouts).toHaveLength(1);
-
-    const token = new URL(link).searchParams.get('token')!;
-    expect((await b.post(`${CONTROL}/renew`, { token, plan: 'team' })).status).toBe(303);
-    expect(checkouts[1]!.body).toEqual({
+    expect((await b.post(`${page}/upgrade`, {})).status).toBe(303);
+    expect(checkouts[0]!.body).toEqual({
       products: [PRODUCTS.team],
       customer_id: 'cust-1',
-      success_url: `${CONTROL}/workspaces/acme?renewing=1`,
-      return_url: `${CONTROL}/workspaces/acme`,
-      metadata: { renew: cloud.control.find('acme')!.id },
+      success_url: `${page}?upgrading=1`,
+      return_url: page,
+      metadata: { workspace: id },
       allow_trial: false,
     });
 
-    await webhook(cloud, 'subscription.active', subscription('', { id: 'sub-2', metadata: { renew: cloud.control.find('acme')!.id }, at: T0 + 5000 }));
-    expect(cloud.control.find('acme')).toMatchObject({ status: 'active', plan: 'team', maxThreads: null, polarSubscriptionId: 'sub-2' });
+    await webhook(cloud, 'subscription.active', subscription(id, { id: 'sub-2', at: T0 + 5000 }));
+    expect(acme()).toMatchObject({ status: 'active', plan: 'team', maxThreads: null, polarSubscriptionId: 'sub-2' });
     expect(mails.at(-1)!.subject).toBe('Acme is now on OpenParley Team');
-    expect(await (await b.request(`${CONTROL}/workspaces/acme?renewing=1`)).text()).toContain('Acme is active');
 
     // Late news about the old subscription no longer affects the workspace.
-    await webhook(cloud, 'subscription.revoked', subscription(signup, { status: 'canceled', at: T0 + 9000 }));
-    expect(cloud.control.find('acme')!.plan).toBe('team');
-    // And the link is spent once the workspace is paid for.
-    expect((await b.post(`${CONTROL}/renew`, { token, plan: 'team' })).headers.get('location')).toBe('/workspaces/acme');
-  });
-
-  test('a paused (not ended) Polar subscription is resumed in the customer portal', async () => {
-    const { cloud, b, sessions, checkouts } = await ended('paused');
-    const token = new URL(cloud.renewalUrl('acme', 60_000)).searchParams.get('token')!;
-    expect(await (await b.request(`${CONTROL}/renew?token=${token}`)).text()).toContain('Open the billing portal');
-    const res = await b.post(`${CONTROL}/renew`, { token });
-    expect(res.headers.get('location')).toBe('https://sandbox.polar.sh/openparley/portal?session=1');
-    expect(sessions).toEqual(['cust-1']);
+    await webhook(cloud, 'subscription.revoked', subscription(id, { status: 'canceled', at: T0 + 9000 }));
+    expect(plan()).toBe('team');
+    // A paid workspace has nothing to upgrade.
+    expect((await b.post(`${page}/upgrade`, {})).headers.get('location')).toBe(page);
     expect(checkouts).toHaveLength(1);
   });
 
-  test('upgrade links expire, and sending them is rate limited', async () => {
-    const { cloud, b, mails } = await ended();
-    const expired = new URL(cloud.renewalUrl('acme', -1)).searchParams.get('token')!;
-    expect((await b.request(`${CONTROL}/renew?token=${expired}`)).status).toBe(404);
-    expect((await b.post(`${CONTROL}/renew`, { token: 'made-up' })).status).toBe(404);
-
-    const before = mails.length;
-    for (let i = 0; i < 3; i++) expect((await b.post(`${CONTROL}/workspaces/acme/renewal-link`, {})).status).toBe(200);
-    expect((await b.post(`${CONTROL}/workspaces/acme/renewal-link`, {})).status).toBe(429);
-    expect(mails.length - before).toBe(3);
+  test('a paused (not ended) Polar subscription is resumed in the customer portal', async () => {
+    const { b, sessions, checkouts, page } = await ended('paused');
+    const html = await (await b.request(page)).text();
+    expect(html).toContain('Resume in the billing portal');
+    expect(html).not.toContain('Upgrade to Team');
+    await b.post(`${page}/upgrade`, {});
+    expect(checkouts).toHaveLength(0);
+    expect((await b.post(`${page}/billing`, {})).headers.get('location')).toBe('https://sandbox.polar.sh/openparley/portal?session=1');
+    expect(sessions).toEqual(['cust-1']);
   });
 
   test('paying twice for one upgrade never moves the workspace off a live subscription', async () => {
-    const { cloud } = await ended();
-    await webhook(cloud, 'subscription.active', subscription('', { id: 'sub-2', metadata: { renew: 'acme' }, at: T0 + 5000 }));
-    await webhook(cloud, 'subscription.active', subscription('', { id: 'sub-3', metadata: { renew: 'acme' }, at: T0 + 6000 }));
-    expect(cloud.control.find('acme')!.polarSubscriptionId).toBe('sub-2');
+    const { cloud, id, acme } = await ended();
+    await webhook(cloud, 'subscription.active', subscription(id, { id: 'sub-2', at: T0 + 5000 }));
+    await webhook(cloud, 'subscription.active', subscription(id, { id: 'sub-3', at: T0 + 6000 }));
+    expect(acme().polarSubscriptionId).toBe('sub-2');
   });
 });
 
@@ -456,157 +381,97 @@ describe('paused workspaces (operator only)', () => {
   const navigate = (cloud: Cloud, url: string, headers: Record<string, string> = { 'sec-fetch-mode': 'navigate' }) => cloud.fetch(new Request(url, { headers }));
 
   test('people go to its page on the control plane; scripts and API calls get 402; no payment is offered', async () => {
-    const { cloud, mails } = setup({ env: { SUPPORT_EMAIL: 'help@parley.test' } });
-    cloud.provision({ slug: 'acme', name: 'Acme', plan: 'free', billingEmail: 'olivia@acme.test' }, { email: 'owner@example.com' });
+    const { cloud, mails, checkouts, b, page: url } = freeWorkspace();
     cloud.control.update('acme', { status: 'suspended' });
     for (const headers of [{ 'sec-fetch-mode': 'navigate' }, { accept: 'text/html,application/xhtml+xml' }] as Record<string, string>[]) {
       const res = await navigate(cloud, `https://acme.${DOMAIN}/admin`, headers);
       expect(res.status).toBe(302);
-      expect(res.headers.get('location')).toBe(`${CONTROL}/workspaces/acme`);
+      expect(res.headers.get('location')).toBe(url);
     }
     expect((await navigate(cloud, `https://acme.${DOMAIN}/openparley.js`, { 'sec-fetch-mode': 'no-cors', accept: '*/*' })).status).toBe(402);
     expect((await navigate(cloud, `https://acme.${DOMAIN}/api/me`, { 'sec-fetch-mode': 'cors', accept: 'text/html' })).status).toBe(402);
     expect((await cloud.fetch(new Request(`https://acme.${DOMAIN}/login`, { method: 'POST', headers: { 'sec-fetch-mode': 'navigate' } }))).status).toBe(402);
 
-    const b = browser(cloud);
-    const page = await (await b.request(`${CONTROL}/workspaces/acme`)).text();
+    const page = await (await browser(cloud, null).request(url)).text();
     expect(page).toContain('Acme is paused');
     expect(page).toContain('help@parley.test');
-    expect(page).not.toContain('renewal-link');
-    expect((await b.post(`${CONTROL}/workspaces/acme/renewal-link`, {})).status).toBe(303);
-    const token = new URL(cloud.renewalUrl('acme', 60_000)).searchParams.get('token')!;
-    expect((await b.request(`${CONTROL}/renew?token=${token}`)).headers.get('location')).toBe('/workspaces/acme');
+    expect((await b.post(`${url}/upgrade`, {})).headers.get('location')).toBe(url);
+    expect(checkouts).toHaveLength(0);
     expect(mails).toHaveLength(0);
   });
 });
 
-describe('free plan', () => {
-  async function freeWorkspace(ctx = setup({ env: { SUPPORT_EMAIL: 'help@parley.test' } })) {
-    const b = browser(ctx.cloud);
-    expect((await b.post(`${CONTROL}/signup`, { name: 'Acme', slug: 'acme', plan: 'free' })).status).toBe(303);
-    return { ...ctx, b };
-  }
+describe('the plan page', () => {
+  test('offers Team with a trial; the owner pays and the member limit is lifted', async () => {
+    const { cloud, b, mails, checkouts, id, page, acme } = freeWorkspace();
+    const html = await (await b.request(page)).text();
+    expect(html).toContain('Free is for you and one teammate');
+    expect(html).toContain('free for 31 days, then $19 a month');
 
-  test('a free workspace exists right away, owned by the Cloud account that signed up', async () => {
-    const { cloud, mails, checkouts, b } = await freeWorkspace(setup());
-    const tenant = cloud.control.find('acme')!;
-    expect(tenant).toMatchObject({ plan: 'free', maxMembers: 2, maxThreads: null, maxProjects: null, billingEmail: 'olivia@acme.test', polarSubscriptionId: null });
-    expect(cloud.hasOwner('acme')).toBe(true);
-    expect(checkouts).toHaveLength(0);
-    expect(mails).toHaveLength(0);
-    // Its first project is already there, named after the workspace.
-    const open = await b.request(`${CONTROL}/open/${tenant.id}`);
-    const landed = await cloud.fetch(new Request(open.headers.get('location')!, { redirect: 'manual' }));
-    const cookie = landed.headers.get('set-cookie')!.split(';')[0]!;
-    const admin = await (await cloud.fetch(new Request(`https://acme.${DOMAIN}/admin`, { headers: { cookie } }))).text();
-    expect(admin).toContain('name="name" value="Acme"');
-    expect(admin).toContain('openparley.js?project=');
-  });
+    const res = await b.post(`${page}/upgrade`, {});
+    expect(res.headers.get('location')).toBe('https://sandbox.polar.sh/checkout/1');
+    expect(checkouts[0]).toMatchObject({ url: 'https://sandbox-api.polar.sh/v1/checkouts/', auth: 'Bearer polar_test_token' });
+    // A first upgrade keeps the product's trial (no allow_trial override).
+    expect(checkouts[0]!.body).toEqual({ products: [PRODUCTS.team], customer_email: 'olivia@acme.test', success_url: `${page}?upgrading=1`, return_url: page, metadata: { workspace: id } });
 
-  test('sign-up creates the Polar customer; an existing customer with that email is reused; Polar being down doesn\'t block sign-up', async () => {
-    const ctx = setup();
-    const create = async (cloud: Cloud, slug: string, email: string) => {
-      const res = await browser(cloud, email).post(`${CONTROL}/signup`, { name: slug, slug, plan: 'free' });
-      expect(res.status).toBe(303);
-      return cloud.control.find(slug)!;
-    };
-    expect(await create(ctx.cloud, 'acme', 'olivia@acme.test')).toMatchObject({ polarCustomerId: 'cust-1', polarSubscriptionId: null });
-    expect(ctx.customers.get('olivia@acme.test')).toMatchObject({ name: 'acme', metadata: { workspace: ctx.cloud.control.find('acme')!.id } });
-    // Same person, second workspace: Polar has one customer per email.
-    expect((await create(ctx.cloud, 'acme-labs', 'olivia@acme.test')).polarCustomerId).toBe('cust-1');
-    expect(ctx.customers.size).toBe(1);
-
-    // A Polar outage just leaves the customer link empty.
-    const down = setup({ polarDown: true });
-    expect(await create(down.cloud, 'calm', 'c@calm.test')).toMatchObject({ plan: 'free', polarCustomerId: null });
-  });
-
-  test('the workspace page offers Team with a trial; the billing contact upgrades and the member limit is lifted', async () => {
-    const { cloud, b, mails, checkouts } = await freeWorkspace();
-    const page = await (await b.request(`${CONTROL}/workspaces/acme`)).text();
-    expect(page).toContain('Acme is on the free plan');
-    expect(page).toContain('Free is for you and one teammate');
-    expect(page).toContain('free for 31 days, then $19/month');
-    expect(page).toContain('Email an upgrade link to o•••@acme.test');
-
-    await b.post(`${CONTROL}/workspaces/acme/renewal-link`, {});
-    const mail = mails.at(-1)!;
-    expect(mail).toMatchObject({ to: 'olivia@acme.test', subject: 'Upgrade your OpenParley workspace Acme' });
-    const link = /(https:\/\/cloud\.parley\.test\/renew\?token=[\w-]+)/.exec(mail.text)![1]!;
-    expect(await (await b.request(link)).text()).toContain('Upgrade Acme');
-
-    const token = new URL(link).searchParams.get('token')!;
-    expect((await b.post(`${CONTROL}/renew`, { token })).status).toBe(303);
-    // A first upgrade keeps the product's trial (no allow_trial override), as the customer made at sign-up.
-    expect(checkouts[0]!.body).toEqual({
-      products: [PRODUCTS.team],
-      customer_id: 'cust-1',
-      success_url: `${CONTROL}/workspaces/acme?renewing=1`,
-      return_url: `${CONTROL}/workspaces/acme`,
-      metadata: { renew: cloud.control.find('acme')!.id },
-    });
-    expect(await (await b.request(`${CONTROL}/workspaces/acme?renewing=1`)).text()).toContain('Upgrading Acme');
+    // Back from Polar before the webhook has arrived: the page waits, and an unpaid checkout changes nothing.
+    await webhook(cloud, 'subscription.created', subscription(id, { status: 'incomplete' }));
+    expect(await (await b.request(`${page}?upgrading=1`)).text()).toContain('http-equiv="refresh"');
 
     // Polar reports a subscription in its trial as `trialing`: that's paid as far as the workspace goes.
-    // (By slug, as checkouts started before workspace ids name it: those still find their workspace.)
-    await webhook(cloud, 'subscription.created', subscription('', { status: 'trialing', metadata: { renew: 'acme' }, customer: { email: 'billing@acme.test' } }));
-    expect(cloud.control.find('acme')).toMatchObject({ status: 'active', plan: 'team', maxMembers: null, polarSubscriptionId: 'sub-1', billingEmail: 'billing@acme.test' });
-    expect(mails.at(-1)!.subject).toBe('Acme is now on OpenParley Team');
-    expect(await (await b.request(`${CONTROL}/workspaces/acme?renewing=1`)).text()).toContain('Acme is active');
-    // The link is spent: a paid workspace has nothing to upgrade.
-    expect((await b.post(`${CONTROL}/renew`, { token })).headers.get('location')).toBe('/workspaces/acme');
+    await webhook(cloud, 'subscription.updated', subscription(id, { status: 'trialing', at: T0 + 1 }));
+    expect(acme()).toMatchObject({ status: 'active', plan: 'team', maxMembers: null, polarSubscriptionId: 'sub-1' });
+    expect(mails).toHaveLength(1);
+    expect(mails[0]).toMatchObject({ to: 'olivia@acme.test', subject: 'Acme is now on OpenParley Team' });
+    expect(mails[0]!.text).toContain(page);
+    expect(await (await b.request(`${page}?upgrading=1`)).text()).toContain('Acme is on Team');
+    expect((await b.post(`${page}/billing`, {})).headers.get('location')).toContain('/portal?session=1');
+  });
+
+  test('a failed checkout says so', async () => {
+    const { b, page } = freeWorkspace(setup({ polarDown: true }));
+    const res = await b.post(`${page}/upgrade`, {});
+    expect(res.status).toBe(502);
+    expect(await res.text()).toContain('reach our payment provider');
+  });
+
+  test('only owners see it; another owner never gets into the payer\'s Polar account', async () => {
+    const { cloud, page, id, checkouts, sessions, acme } = freeWorkspace();
+    await webhook(cloud, 'subscription.active', subscription(id));
+    const nobody = await browser(cloud, null).request(page);
+    expect(nobody.headers.get('location')).toBe(`/login?${new URLSearchParams({ next: `/workspaces/${id}` })}`);
+    const stranger = browser(cloud, 'x@x.test');
+    expect((await stranger.request(page)).status).toBe(403);
+    for (const path of ['upgrade', 'billing', 'address']) expect((await stranger.post(`${page}/${path}`, { name: 'X', slug: 'x' })).status).toBe(403);
+
+    cloud.makeOwner(acme(), 'mia@acme.test');
+    const mia = browser(cloud, 'mia@acme.test');
+    expect(await (await mia.request(page)).text()).toContain('olivia@acme.test handles billing');
+    expect((await mia.post(`${page}/billing`, {})).headers.get('location')).toBe(page);
+    expect(sessions).toHaveLength(0);
+    await webhook(cloud, 'subscription.revoked', subscription(id, { status: 'canceled', at: T0 + 1000 }));
+    await mia.post(`${page}/upgrade`, {});
+    expect(checkouts[0]!.body).toMatchObject({ customer_email: 'mia@acme.test' });
+    expect(checkouts[0]!.body.customer_id).toBeUndefined();
   });
 
   test('the workspace\'s own admin page links to its plan page', async () => {
-    const { cloud, b } = await freeWorkspace();
-    const open = await b.request(`${CONTROL}/open/${cloud.control.find('acme')!.id}`);
+    const { cloud, b, id, page } = freeWorkspace();
+    const open = await b.request(`${CONTROL}/open/${id}`);
     const landed = await cloud.fetch(new Request(open.headers.get('location')!, { redirect: 'manual' }));
     const cookie = landed.headers.get('set-cookie')!.split(';')[0]!;
     const workspace = (path: string, init: RequestInit = {}) =>
       cloud.fetch(new Request(`https://acme.${DOMAIN}${path}`, { ...init, headers: { cookie, origin: `https://acme.${DOMAIN}`, ...init.headers } }));
     // Free has room for one teammate: the invite form is there.
-    expect(await (await workspace('/admin')).text()).toContain('action="/admin/invites"');
+    expect(await (await workspace('/admin?show=all')).text()).toContain('action="/admin/invites"');
     await workspace('/admin/invites', { method: 'POST', body: new URLSearchParams({ role: 'member' }), headers: { 'content-type': 'application/x-www-form-urlencoded' } });
-    const full = await (await workspace('/admin')).text();
+    const full = await (await workspace('/admin?show=all')).text();
     expect(full).toContain('All 2 seats are in use, counting pending invites.');
-    expect(full).toContain(`<a href="${CONTROL}/workspaces/acme">Add more seats</a>`);
-  });
-});
-
-describe('control.db', () => {
-  test('a database from before migrations is upgraded in place', () => {
-    const dataDir = mkdtempSync(join(tmpdir(), 'openparley-control-'));
-    const old = new Database(join(dataDir, 'control.db'), { create: true });
-    old.exec(`CREATE TABLE IF NOT EXISTS tenants (
-        slug TEXT PRIMARY KEY, name TEXT NOT NULL, status TEXT NOT NULL CHECK (status IN ('active', 'suspended')),
-        setup_token TEXT NOT NULL, max_members INTEGER, max_projects INTEGER, created_at INTEGER NOT NULL);
-      INSERT INTO tenants VALUES ('acme', 'Acme', 'active', 'tok', 5, NULL, 1);`);
-    old.close();
-    const control = new ControlStore(dataDir);
-    expect(control.find('acme')).toMatchObject({ slug: 'acme', maxMembers: 5, plan: null, billingEmail: null, suspendedAt: null, dbFile: 'acme.db' });
-    const { id } = control.find('acme')!;
-    expect(id).toMatch(/^[0-9a-f]{24}$/);
-    expect(control.findById(id)!.slug).toBe('acme');
-    control.update('acme', { status: 'suspended' });
-    expect(control.find('acme')!.suspendedAt).toBeNumber();
-    control.close();
-  });
-
-  test('free workspaces from when Free was one person get the second seat', () => {
-    const dataDir = mkdtempSync(join(tmpdir(), 'openparley-control-'));
-    const control = new ControlStore(dataDir);
-    control.create({ slug: 'solo', name: 'Solo', plan: 'free', maxMembers: 1 });
-    control.create({ slug: 'custom', name: 'Custom', maxMembers: 1 });
-    const db = new Database(join(dataDir, 'control.db'));
-    const { user_version } = db.query<{ user_version: number }, []>('PRAGMA user_version').get()!;
-    db.exec(`PRAGMA user_version = ${user_version - 1}`);
-    db.close();
-    control.close();
-    const reopened = new ControlStore(dataDir);
-    expect(reopened.find('solo')!.maxMembers).toBe(2);
-    // Only the Free plan changed: an operator's own limit stays.
-    expect(reopened.find('custom')!.maxMembers).toBe(1);
-    reopened.close();
+    expect(full).toContain(`<a href="${page}">Add more seats</a>`);
+    const settings = await (await workspace('/admin/settings')).text();
+    expect(settings).toContain('Acme · acme.parley.test');
+    expect(settings).toContain('See Team, $19 a month');
+    expect(settings).toContain(`${page}/address`);
   });
 });
 
@@ -628,80 +493,5 @@ describe('client IP', () => {
     for (let i = 0; i < 30; i++) expect((await register('203.0.113.1')).status).toBe(201);
     expect((await register('203.0.113.1')).status).toBe(429);
     expect((await register('198.51.100.7')).status).toBe(201);
-  });
-});
-
-describe('sign-up with a Cloud account', () => {
-  /** Signs `b` in to Cloud with an emailed link (Cloud has no GitHub app in these tests). */
-  async function signIn(ctx: ReturnType<typeof setup>, b: ReturnType<typeof browser>, email = 'olivia@acme.test') {
-    await b.post(`${CONTROL}/login/email`, { email, next: '/' });
-    const token = new URL(/(https:\/\/cloud\.parley\.test\/login\/link\?token=\S+)/.exec(ctx.mails.at(-1)!.text)![1]!).searchParams.get('token')!;
-    expect((await b.post(`${CONTROL}/login/link`, { token })).status).toBe(303);
-  }
-
-  test('signed in and free: the workspace exists right away, the account owns it, the address follows the name', async () => {
-    const ctx = setup();
-    const { cloud, checkouts } = ctx;
-    const b = browser(cloud);
-    await signIn(ctx, b);
-    const page = await (await b.request(`${CONTROL}/signup`)).text();
-    expect(page).toContain('<span class="muted">olivia@acme.test</span>');
-    expect(page).not.toContain('name="email"');
-
-    const res = await b.post(`${CONTROL}/signup`, { name: 'Acme Inc.', plan: 'free' });
-    const tenant = cloud.control.find('acme-inc')!;
-    expect(res.headers.get('location')).toBe(`/open/${tenant.id}`);
-    expect(tenant).toMatchObject({ plan: 'free', billingEmail: 'olivia@acme.test', verifiedOwnerEmail: 'olivia@acme.test' });
-    expect(checkouts).toHaveLength(0);
-    expect(cloud.hasOwner('acme-inc')).toBe(true);
-    // Open hands off to the workspace, where the account is the owner.
-    const open = await b.request(`${CONTROL}/open/${tenant.id}`);
-    const handoff = new URL(open.headers.get('location')!);
-    expect(handoff.host).toBe(`acme-inc.${DOMAIN}`);
-    const landed = await cloud.fetch(new Request(handoff, { redirect: 'manual' }));
-    expect(landed.headers.get('location')).toBe('/admin');
-    expect((await b.request(`${CONTROL}/`)).status).toBe(200);
-    expect(await (await b.request(`${CONTROL}/`)).text()).toContain('acme-inc.parley.test · owner');
-  });
-
-  test('a taken address gets a suffix; a chosen one is checked as typed; reserved names are skipped', async () => {
-    const ctx = setup();
-    const { cloud } = ctx;
-    cloud.provision({ slug: 'acme', name: 'Acme' }, { email: 'owner@example.com' });
-    const b = browser(cloud);
-    expect(await (await b.request(`${CONTROL}/signup/address?name=Acme`)).json()).toMatchObject({ slug: 'acme-2' });
-    expect(await (await b.request(`${CONTROL}/signup/address?name=MCP`)).json()).toMatchObject({ slug: 'mcp-2' });
-    expect(await (await b.request(`${CONTROL}/signup/address?name=`)).json()).toMatchObject({ slug: 'workspace' });
-    await signIn(ctx, b);
-    await b.post(`${CONTROL}/signup`, { name: 'Acme', plan: 'free' });
-    expect(cloud.control.find('acme-2')).not.toBeNull();
-    const chosen = await b.post(`${CONTROL}/signup`, { name: 'Acme', slug: 'acme', plan: 'free' });
-    expect(chosen.status).toBe(400);
-    expect(await chosen.text()).toContain('acme.parley.test is already taken');
-  });
-
-  test('an agent waiting for a workspace gets it: `next` is where sign-up goes afterwards', async () => {
-    const ctx = setup();
-    const b = browser(ctx.cloud);
-    await signIn(ctx, b);
-    const res = await b.post(`${CONTROL}/signup`, { name: 'Acme', plan: 'free', next: '/oauth/authorize?client_id=x' });
-    expect(res.headers.get('location')).toBe('/oauth/authorize?client_id=x');
-    expect((await b.post(`${CONTROL}/signup`, { name: 'Other', plan: 'free', next: 'https://evil.test/' })).headers.get('location')).toBe('/');
-  });
-
-  test('signed in and Team: after payment the account owns it, no setup link', async () => {
-    const ctx = setup();
-    const { cloud, checkouts, mails } = ctx;
-    const b = browser(cloud);
-    await signIn(ctx, b);
-    await b.post(`${CONTROL}/signup`, { name: 'Acme', plan: 'team' });
-    expect(checkouts[0]!.body).toMatchObject({ customer_email: 'olivia@acme.test', metadata: { slug: 'acme' } });
-    const signup = signupIdOf(checkouts[0]!);
-    await webhook(cloud, 'subscription.active', subscription(signup));
-    const tenant = cloud.control.find('acme')!;
-    expect(cloud.hasOwner('acme')).toBe(true);
-    expect(mails.at(-1)!.text).toContain(`/open/${tenant.id}`);
-    expect(mails.at(-1)!.text).not.toContain('/setup?token=');
-    expect(await (await b.request(`${CONTROL}/signup/done?signup=${signup}`)).text()).toContain(`href="/open/${tenant.id}"`);
   });
 });
