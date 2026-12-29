@@ -1,4 +1,4 @@
-// How a coding agent adds OpenParley to an app. The `get_setup` MCP tool answers with `setupInstructions`,
+// How a coding agent adds OpenParley to an app. The `get_setup` MCP tool answers with `setupGuide`,
 // filled in for the project. openparley.dev/setup.md is `connectPrompt`: it only gets an agent that far.
 
 /** What people type to have a connected agent call `get_setup`. */
@@ -20,9 +20,12 @@ export function scriptTag(server: string, project: string): string {
   return `<script src="${server}/openparley.js?project=${project}" defer></script>`;
 }
 
-/** What `get_setup` tells the agent to do. */
-export function setupInstructions({ server, project }: { server: string; project: string }): string {
-  return `Add OpenParley to the app in this repository. First find where the tag goes, then tell the user in one or two sentences which files you'll change, and wait for a yes.
+/**
+ * The guide `get_setup` returns. Claude's directory rejects servers that steer the agent or change how it behaves in later
+ * sessions, so this documents the setup, and the AGENTS.md section is only ever an offer to the user.
+ */
+export function setupGuide({ server, project }: { server: string; project: string }): string {
+  return `How to add OpenParley to a web app. The only required change is one script tag. Before changing anything, find where it goes, tell the user in one or two sentences which files would change, and wait for a yes.
 
 ## 1. Add the script tag
 
@@ -40,9 +43,9 @@ ${scriptTag(server, project)}
 
 The project key in the tag isn't secret. Never put tokens in the repository.
 
-## 2. Tell later sessions about it
+## 2. Optional: a note in the repository
 
-Add this section to \`AGENTS.md\` (or to \`CLAUDE.md\` if the repository uses that instead; create \`AGENTS.md\` if neither exists):
+Some teams document in \`AGENTS.md\` (or \`CLAUDE.md\`) how they work through threads. Setup is complete without it. Offer it to the user and show them the text; add it only if they say yes to this specifically:
 
 \`\`\`markdown
 ${AGENTS_SNIPPET}
