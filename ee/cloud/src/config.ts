@@ -38,6 +38,8 @@ export interface CloudConfig {
   notifyQuietMs: number;
   /** Cloud's GitHub OAuth app (callback `cloud.<domain>/auth/github/callback`). Null: no GitHub sign-in. */
   github?: GithubApp | null;
+  /** The one account that signs in with a password, for app directory reviewers who can't open emailed links. Null: off. */
+  review: { email: string; password: string } | null;
 }
 
 const POLAR_ENV = ['POLAR_ACCESS_TOKEN', 'POLAR_WEBHOOK_SECRET', 'POLAR_PRODUCT_TEAM'] as const;
@@ -56,6 +58,13 @@ function loadPolar(env: Record<string, string | undefined>): PolarConfig | null 
     webhookSecret: env.POLAR_WEBHOOK_SECRET!,
     products: { team: env.POLAR_PRODUCT_TEAM! },
   };
+}
+
+function loadReview(env: Record<string, string | undefined>): CloudConfig['review'] {
+  if (!env.REVIEW_EMAIL && !env.REVIEW_PASSWORD) return null;
+  if (!env.REVIEW_EMAIL || !env.REVIEW_PASSWORD) throw new Error('Set both REVIEW_EMAIL and REVIEW_PASSWORD, or neither.');
+  if (env.REVIEW_PASSWORD.length < 20) throw new Error('REVIEW_PASSWORD needs at least 20 characters.');
+  return { email: env.REVIEW_EMAIL.trim().toLowerCase(), password: env.REVIEW_PASSWORD };
 }
 
 export function loadCloudConfig(env: Record<string, string | undefined> = process.env): CloudConfig {
@@ -81,6 +90,7 @@ export function loadCloudConfig(env: Record<string, string | undefined> = proces
     siteUrl: env.SITE_URL ? new URL(env.SITE_URL).origin : null,
     notifyQuietMs: Number(env.NOTIFY_QUIET_SECONDS ?? 60) * 1000,
     github: githubConfig(env),
+    review: loadReview(env),
   };
 }
 

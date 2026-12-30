@@ -16,10 +16,10 @@ afterEach(() => {
   for (const cloud of clouds.splice(0)) cloud.close();
 });
 
-function makeCloud(options: { github?: boolean } = {}) {
+function makeCloud(options: { github?: boolean; env?: Record<string, string> } = {}) {
   const mails: Mail[] = [];
   const config = {
-    ...loadCloudConfig({ CLOUD_DOMAIN: DOMAIN, DATA_DIR: mkdtempSync(join(tmpdir(), 'openparley-accounts-')) }),
+    ...loadCloudConfig({ CLOUD_DOMAIN: DOMAIN, DATA_DIR: mkdtempSync(join(tmpdir(), 'openparley-accounts-')), ...options.env }),
     overlayDir: '/nonexistent',
     github: options.github === false ? null : { clientId: 'cloud', clientSecret: 'secret', webUrl: github.url.origin, apiUrl: github.url.origin },
   };
@@ -242,5 +242,42 @@ describe('renaming a workspace', () => {
     const mia = browser(cloud, 'mia-dev');
     await mia.go(`${CONTROL}/auth/github?${new URLSearchParams({ workspace: tenant.id, next: new URL(inviteUrl).pathname })}`);
     expect((await mia.go(`${CONTROL}/workspaces/${tenant.id}/address`)).res.status).toBe(403);
+  });
+});
+
+describe('review account', () => {
+  const env = { REVIEW_EMAIL: 'review@parley.test', REVIEW_PASSWORD: 'correct-horse-battery-staple' };
+
+  test('signs in with its password, reached by typing its address on the normal page, and keeps where it was going', async () => {
+    const { cloud, mails } = makeCloud({ env });
+    const reviewer = browser(cloud);
+    const asked = await reviewer.post(`${CONTROL}/login/email`, { email: 'Review@parley.test', next: '/workspaces' });
+    expect(asked.url).toBe(`${CONTROL}/login/review?next=%2Fworkspaces`);
+    expect(mails).toHaveLength(0);
+
+    const wrong = await reviewer.post(`${CONTROL}/login/review`, { password: 'nope', next: '/workspaces' });
+    expect(wrong.res.status).toBe(401);
+    expect((await reviewer.go(`${CONTROL}/workspaces`)).url).toContain('/login');
+
+    const right = await reviewer.post(`${CONTROL}/login/review`, { password: env.REVIEW_PASSWORD, next: '/workspaces' });
+    expect(right.url).toBe(`${CONTROL}/workspaces`);
+    expect(right.html).toContain('review@parley.test');
+  });
+
+  test('blocks guessing, and never sends people elsewhere', async () => {
+    const { cloud } = makeCloud({ env });
+    const visitor = browser(cloud);
+    const away = await visitor.go(`${CONTROL}/login/review?next=//evil.example`);
+    expect(away.html).not.toContain('evil.example');
+    for (let i = 0; i < 10; i++) await visitor.post(`${CONTROL}/login/review`, { password: `guess-${i}` });
+    expect((await visitor.post(`${CONTROL}/login/review`, { password: env.REVIEW_PASSWORD })).res.status).toBe(429);
+  });
+
+  test('is off unless both variables are set, with a long password', async () => {
+    const { cloud } = makeCloud();
+    expect((await browser(cloud).go(`${CONTROL}/login/review`)).res.status).toBe(404);
+    expect((await browser(cloud).post(`${CONTROL}/login/review`, { password: 'x' })).res.status).toBe(404);
+    expect(() => loadCloudConfig({ REVIEW_EMAIL: 'review@parley.test' })).toThrow('both');
+    expect(() => loadCloudConfig({ ...env, REVIEW_PASSWORD: 'short' })).toThrow('20');
   });
 });

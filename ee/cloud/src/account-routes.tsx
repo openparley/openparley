@@ -1,5 +1,6 @@
 /** @jsxImportSource hono/jsx */
-import { emailSchema, githubAuthorizeUrl, githubIdentity, randomToken, RateLimiter } from '@openparley/sync';
+import { timingSafeEqual } from 'node:crypto';
+import { emailSchema, githubAuthorizeUrl, githubIdentity, hashToken, randomToken, RateLimiter } from '@openparley/sync';
 import type { Context, Hono } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import { ACCOUNT_SESSION_TTL, type Account } from './accounts';
@@ -29,6 +30,7 @@ export function accountRoutes(app: Hono<AccountEnv>, { cloud, config, base, clie
   const secure = config.scheme === 'https';
   const linkPerIp = new RateLimiter(10, 60 * 60 * 1000);
   const linkPerEmail = new RateLimiter(3, 60 * 60 * 1000);
+  const reviewPerIp = new RateLimiter(10, 60 * 60 * 1000);
   const workspacesPerIp = new RateLimiter(20, 60 * 60 * 1000);
 
   const loginPage = (next: string, error?: string) => (
@@ -128,6 +130,7 @@ export function accountRoutes(app: Hono<AccountEnv>, { cloud, config, base, clie
     if (!email.success) return page(email.error.issues[0]!.message, 400);
     const ip = clientIp(c);
     const address = email.data.toLowerCase();
+    if (address === config.review?.email) return c.redirect(`/login/review?${new URLSearchParams({ next })}`, 303);
     if (linkPerIp.blocked(ip) || linkPerEmail.blocked(address)) {
       return page('Too many sign-in links. Try again in an hour.', 429);
     }
@@ -170,6 +173,29 @@ export function accountRoutes(app: Hono<AccountEnv>, { cloud, config, base, clie
     signIn(c, account);
     return c.redirect(safeNext(used.next), 303);
   });
+
+  // --- the review account ------------------------------------------------------
+
+  const { review } = config;
+  if (review) {
+    const page = (next: string, error?: string) => <ReviewLoginPage email={review.email} next={next} error={error} />;
+
+    app.get('/login/review', (c) => c.html(page(safeNext(c.req.query('next')))));
+
+    app.post('/login/review', async (c) => {
+      const form = await c.req.parseBody();
+      const next = safeNext(String(form.next ?? ''));
+      const ip = clientIp(c);
+      if (reviewPerIp.blocked(ip)) return c.html(page(next, 'Too many attempts. Try again in an hour.'), 429);
+      const matches = timingSafeEqual(Buffer.from(hashToken(String(form.password ?? ''))), Buffer.from(hashToken(review.password)));
+      if (!matches) {
+        reviewPerIp.fail(ip);
+        return c.html(page(next, "That password isn't right."), 401);
+      }
+      signIn(c, cloud.accounts.fromEmail(review.email));
+      return c.redirect(next, 303);
+    });
+  }
 
   app.post('/logout', (c) => {
     const token = getCookie(c, ACCOUNT_COOKIE);
@@ -268,6 +294,23 @@ export function AccountAside({ account }: { account: Account }) {
         Sign out
       </button>
     </form>
+  );
+}
+
+function ReviewLoginPage({ email, next, error }: { email: string; next: string; error?: string }) {
+  return (
+    <Page title="Sign in">
+      <h1>Sign in to the review account</h1>
+      <ErrorBox error={error} />
+      <form method="post" action="/login/review" class="box">
+        <input type="hidden" name="next" value={next} />
+        <label for="email">Email</label>
+        <input id="email" type="email" value={email} readonly autocomplete="username" />
+        <label for="password">Password</label>
+        <input id="password" name="password" type="password" required autocomplete="current-password" />
+        <button type="submit">Sign in</button>
+      </form>
+    </Page>
   );
 }
 
