@@ -42,14 +42,14 @@ describe('MCP endpoint', () => {
     expect((await rpc('ping')).result).toEqual({});
     const { tools } = (await rpc('tools/list')).result;
     expect(tools.map((t: { name: string }) => t.name).sort()).toEqual(['list_threads', 'get_thread', 'reply_to_thread', 'resolve_thread', 'reopen_thread', 'get_setup'].sort());
-    for (const { annotations } of tools) expect(annotations).toMatchObject({ title: expect.any(String), readOnlyHint: expect.any(Boolean), destructiveHint: false, openWorldHint: false });
     expect(tools[0].inputSchema.type).toBe('object');
-    // Directories require both on every tool; nothing an agent can do here is destructive.
+    // Directories require a title and all three hints on every tool; nothing an agent can do here is destructive.
     for (const tool of tools) {
       expect(tool.title).toBeString();
       expect(tool.annotations.title).toBe(tool.title);
       expect(typeof tool.annotations.readOnlyHint).toBe('boolean');
-      if (!tool.annotations.readOnlyHint) expect(tool.annotations.destructiveHint).toBe(false);
+      expect(tool.annotations.destructiveHint).toBe(false);
+      expect(tool.annotations.openWorldHint).toBe(false);
     }
   });
 
