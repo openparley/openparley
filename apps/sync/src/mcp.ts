@@ -41,7 +41,7 @@ const TOOLS = {
       properties: { project: { type: 'string', description: 'Project id. Only needed when the workspace has several projects; without it the tool lists them.' } },
       additionalProperties: false,
     },
-    annotations: { readOnlyHint: true, openWorldHint: false },
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
   },
   list_threads: {
     title: 'List threads',
@@ -64,14 +64,14 @@ const TOOLS = {
       },
       additionalProperties: false,
     },
-    annotations: { readOnlyHint: true, openWorldHint: false },
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
   },
   get_thread: {
     title: 'Get thread',
     description: 'Get one thread with its element (selector, text, attributes), page URLs and the whole conversation.',
     input: z.object({ id }),
     schema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'], additionalProperties: false },
-    annotations: { readOnlyHint: true, openWorldHint: false },
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
   },
   reply_to_thread: {
     title: 'Reply to thread',
@@ -214,7 +214,7 @@ export function mcpRoutes(repo: Repo, config: Config, notifier: Notifier): Hono<
             title: tool.title,
             description: tool.description,
             inputSchema: tool.schema,
-            // Directories (e.g. Claude's) require a title and read-only/destructive hints on every tool.
+            // Directories require a title and all three hints on every tool: OpenAI reads a missing destructiveHint as destructive.
             annotations: { title: tool.title, ...tool.annotations },
           })),
         };
