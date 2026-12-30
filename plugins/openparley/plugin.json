@@ -40,23 +40,23 @@
               "description": "List the open feedback",
               "prompt": "Which feedback is still open on my website?",
               "tools_triggered": "list_threads",
-              "expected_behavior": "Lists the open threads of the demo workspace with their page and what was asked. Resolved threads are left out."
+              "expected_behavior": "Lists the four open threads of the demo workspace with their page and what was asked. The resolved thread, about the docs title, is left out."
             },
             {
               "description": "Show the details of one thread",
-              "prompt": "Show me the feedback about the button on /pricing, including which element it is about.",
+              "prompt": "Show me the feedback about the 'Start free' button, including which element it is about.",
               "tools_triggered": "list_threads, get_thread",
-              "expected_behavior": "Finds the open thread on /pricing and shows its conversation and the element: its text and CSS selector."
+              "expected_behavior": "Finds the open thread on the homepage and shows its conversation and the element: its text and CSS selector."
             },
             {
               "description": "Reply to a thread",
-              "prompt": "Reply to the thread about the button on /pricing: which label do you prefer, 'Start now' or 'Create workspace'?",
+              "prompt": "Reply to the thread about the 'Start free' button: which label do you prefer, 'Start now' or 'Create workspace'?",
               "tools_triggered": "list_threads, reply_to_thread",
               "expected_behavior": "Posts the question as a reply in that thread and confirms it. The thread stays open."
             },
             {
               "description": "Resolve a thread, then reopen it",
-              "prompt": "Mark the thread about the footer typo as resolved with the note 'Fixed the spelling', then reopen it.",
+              "prompt": "Mark the thread about the changelog link as resolved with the note 'Added the link', then reopen it.",
               "tools_triggered": "list_threads, resolve_thread, reopen_thread",
               "expected_behavior": "Posts the note and resolves the thread, then reopens it. Reports that the thread is open again."
             },
