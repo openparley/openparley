@@ -36,7 +36,7 @@ const SLUG = /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/;
 // Hostnames Cloud uses or may use itself. Adding a name is safe only while no workspace has it (check `cloud list`).
 const RESERVED = new Set([
   'cloud', 'www', 'api', 'app', 'admin', 'mail', 'status', 'docs', 'help', 'support', 'billing',
-  'mcp', 'auth', 'login', 'signup', 'oauth', 'github', 'account', 'accounts', 'id', 'static', 'assets', 'cdn', 'openparley',
+  'mcp', 'auth', 'login', 'signup', 'oauth', 'github', 'account', 'accounts', 'id', 'static', 'assets', 'cdn', 'metrics', 'openparley',
 ]);
 
 /** An address from a name: `Café Acme, Inc.` → `cafe-acme-inc`. Never empty. */

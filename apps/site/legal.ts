@@ -12,7 +12,7 @@ const DETAILS = {
   email: 'support@openparley.dev',
   /** Seat of the district court for disputes, e.g. "Amsterdam". */
   court: null as string | null,
-  updated: '9 November 2026',
+  updated: '30 December 2026',
 };
 
 const escapeHtml = (text: string) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
