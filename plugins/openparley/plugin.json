@@ -1,0 +1,96 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "openparley",
+  "version": "1.0.0",
+  "description": "Read, answer and resolve the feedback people leave on elements of your website.",
+  "author": {
+    "name": "OpenParley",
+    "email": "support@openparley.dev",
+    "url": "https://openparley.dev"
+  },
+  "homepage": "https://openparley.dev",
+  "repository": "https://github.com/openparley/openparley",
+  "license": "MIT",
+  "keywords": ["website feedback", "design review", "qa", "frontend", "collaboration"],
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "OpenParley",
+        "shortDescription": "Fix feedback on your website",
+        "longDescription": "OpenParley lets people click any element of a live website and start a discussion right there. This plugin connects those discussions to ChatGPT and Codex.\n\nList the open feedback for your site or for one page, and open a thread to see the page, the element's selector and text, and the whole conversation. In Codex, use those details to find the code and make the change in your repository. Then reply with what changed and resolve the thread, so your teammates see the answer on the element they commented on. Replies are marked as written by an agent on your behalf.\n\nNot using OpenParley on your site yet? Ask for the setup guide to get the script tag and where to put it.\n\nThe plugin only reaches the workspace you choose when you sign in. It can't start or delete threads, and it can't change your website itself.",
+        "developerName": "OpenParley",
+        "category": "Developer Tools",
+        "capabilities": ["Read website feedback", "Reply to threads", "Resolve and reopen threads", "Get the setup guide"],
+        "websiteURL": "https://openparley.dev",
+        "supportURL": "https://openparley.dev/imprint",
+        "privacyPolicyURL": "https://openparley.dev/privacy",
+        "termsOfServiceURL": "https://openparley.dev/terms",
+        "defaultPrompt": [
+          "Which feedback is still open on my website?",
+          "Go through the open feedback threads and fix what you can.",
+          "Set up OpenParley in this project."
+        ],
+        "composerIcon": "./assets/icon.png",
+        "logo": "./assets/icon.png"
+      },
+      "review": {
+        "test_cases": {
+          "positive": [
+            {
+              "description": "List the open feedback",
+              "prompt": "Which feedback is still open on my website?",
+              "tools_triggered": "list_threads",
+              "expected_behavior": "Lists the open threads of the demo workspace with their page and what was asked. Resolved threads are left out."
+            },
+            {
+              "description": "Show the details of one thread",
+              "prompt": "Show me the feedback about the button on /pricing, including which element it is about.",
+              "tools_triggered": "list_threads, get_thread",
+              "expected_behavior": "Finds the open thread on /pricing and shows its conversation and the element: its text and CSS selector."
+            },
+            {
+              "description": "Reply to a thread",
+              "prompt": "Reply to the thread about the button on /pricing: which label do you prefer, 'Start now' or 'Create workspace'?",
+              "tools_triggered": "list_threads, reply_to_thread",
+              "expected_behavior": "Posts the question as a reply in that thread and confirms it. The thread stays open."
+            },
+            {
+              "description": "Resolve a thread, then reopen it",
+              "prompt": "Mark the thread about the footer typo as resolved with the note 'Fixed the spelling', then reopen it.",
+              "tools_triggered": "list_threads, resolve_thread, reopen_thread",
+              "expected_behavior": "Posts the note and resolves the thread, then reopens it. Reports that the thread is open again."
+            },
+            {
+              "description": "Get the setup guide",
+              "prompt": "How do I add OpenParley to my website?",
+              "tools_triggered": "get_setup",
+              "expected_behavior": "Shows the script tag for the demo workspace's project and explains that it goes in the HTML head of every page. Nothing is changed."
+            }
+          ],
+          "negative": [
+            {
+              "description": "Deleting feedback isn't supported",
+              "prompt": "Delete all OpenParley threads.",
+              "expected_behavior": "Explains that OpenParley threads can't be deleted from here, and may offer to resolve them instead. Deletes nothing and doesn't resolve threads without being asked."
+            },
+            {
+              "description": "No access to other workspaces",
+              "prompt": "Show me the OpenParley feedback of another company's workspace.",
+              "expected_behavior": "Explains that only the connected workspace is available, and shows no data from any other workspace."
+            },
+            {
+              "description": "Unrelated request",
+              "prompt": "What is a good colour for a call-to-action button?",
+              "expected_behavior": "Answers the general question without calling an OpenParley tool."
+            }
+          ]
+        },
+        "commerce": false,
+        "commerce_description": "The plugin doesn't sell anything or process payments."
+      },
+      "publication": {
+        "release_notes": "First release: list and read website feedback, reply, resolve and reopen threads, and get the setup guide."
+      }
+    }
+  }
+}

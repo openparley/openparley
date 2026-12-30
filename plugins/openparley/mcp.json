@@ -1,0 +1,21 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+  "mcpServers": {
+    "openparley": {
+      "type": "streamable-http",
+      "url": "https://mcp.openparley.dev/mcp",
+      "extensions": {
+        "com.openai": {
+          "auth": {
+            "type": "oauth",
+            "authorizationUrl": "https://cloud.openparley.dev/oauth/authorize",
+            "tokenUrl": "https://cloud.openparley.dev/oauth/token",
+            "registrationUrl": "https://cloud.openparley.dev/oauth/register",
+            "baseScopes": ["threads"],
+            "client": { "mode": "dcr" }
+          }
+        }
+      }
+    }
+  }
+}
