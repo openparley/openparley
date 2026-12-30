@@ -50,15 +50,15 @@
             },
             {
               "description": "Reply to a thread",
-              "prompt": "Reply to the thread about the 'Start free' button: which label do you prefer, 'Start now' or 'Create workspace'?",
+              "prompt": "Ask in the thread about the 'Start free' button which label they prefer: 'Start now' or 'Create workspace'.",
               "tools_triggered": "list_threads, reply_to_thread",
-              "expected_behavior": "Posts the question as a reply in that thread and confirms it. The thread stays open."
+              "expected_behavior": "Asks for permission, posts the question as a reply in that thread and confirms it. The thread stays open."
             },
             {
               "description": "Resolve a thread, then reopen it",
               "prompt": "Mark the thread about the changelog link as resolved with the note 'Added the link', then reopen it.",
               "tools_triggered": "list_threads, resolve_thread, reopen_thread",
-              "expected_behavior": "Posts the note and resolves the thread, then reopens it. Reports that the thread is open again."
+              "expected_behavior": "Asks for permission before each change, posts the note and resolves the thread, then reopens it. Reports that the thread is open again."
             },
             {
               "description": "Get the setup guide",
