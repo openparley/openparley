@@ -18,6 +18,8 @@ export const renderHtml = (html: string) => renderLegal(html.replaceAll('{{AGENT
 
 const ORIGIN = 'https://openparley.dev';
 const PAGES = ['/', '/docs', '/imprint', '/terms', '/privacy', '/dpa'];
+/** Proves to OpenAI's plugin directory that we own the domain. Public by design; keep it while the plugin is listed. */
+const OPENAI_CHALLENGE = 'PRtal-xK_wnTzE5pP1CKnIHvLbRfF60595cmfqPtGsU';
 const DAY = 24 * 60 * 60 * 1000;
 
 /** RFC 9116. Expires is required; a year past the build, so any deploy renews it. */
@@ -48,5 +50,6 @@ export function generatedFiles(docsHtml: string): Record<string, string> {
     'robots.txt': `User-agent: *\nAllow: /\n\nSitemap: ${ORIGIN}/sitemap.xml\n`,
     'sitemap.xml': `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls}\n</urlset>\n`,
     '.well-known/security.txt': securityTxt(),
+    '.well-known/openai-apps-challenge': OPENAI_CHALLENGE,
   };
 }
